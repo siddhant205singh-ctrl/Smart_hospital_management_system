@@ -1,5 +1,10 @@
 const axios = require('axios');
-const { toolDefinitions, executeTool, checkRedFlags } = require('./aiToolService');
+const {
+  toolDefinitions,
+  executeTool,
+  checkRedFlags,
+  detectLocationInText
+} = require('./aiToolService');
 
 /**
  * Clean PII Redactor
@@ -12,9 +17,9 @@ function redactPII(text = '') {
 }
 
 /**
- * Build System Prompt based on user role and privacy settings
+ * Build System Prompt based on user role, privacy settings, and shared location
  */
-function buildSystemPrompt(role = 'visitor', user = null, language = 'en') {
+function buildSystemPrompt(role = 'visitor', user = null, language = 'en', userLocation = null) {
   const allowHealthData = user && user.privacySettings?.useHealthDataInAssistant !== false;
 
   let roleContext = '';
@@ -40,10 +45,15 @@ USER STATUS: Visitor (Logged out).
 Welcome the user warmly and answer ANY questions they have (health concepts, biology, wellness, hospital departments, finding doctors, emergency numbers, and blood donation FAQs). Never nag or interrupt them to sign in unless they explicitly ask for private personal health records.`;
   }
 
+  const locationStatus = userLocation && (userLocation.lat != null || userLocation.city || userLocation.label)
+    ? `SHARED USER LOCATION: ${userLocation.label || userLocation.city || 'GPS Location'}${userLocation.lat != null && userLocation.lng != null ? ` (lat: ${userLocation.lat}, lng: ${userLocation.lng})` : ''}.`
+    : `SHARED USER LOCATION: Not shared yet via GPS.`;
+
   return `
 You are "HealthMS AI", the official intelligent AI guide and clinical concierge for HealthMS Hospital System.
 
 ${roleContext}
+${locationStatus}
 
 CORE PRINCIPLES & GUIDELINES:
 1. IDENTITY & TONE:
@@ -68,12 +78,18 @@ CORE PRINCIPLES & GUIDELINES:
      * Do NOT continue normal diagnostic conversation.
    - On clinical advice or symptom queries, include a concise, gentle reminder: "This is general health guidance, not a medical diagnosis. Please consult a qualified doctor."
 
-4. SYMPTOMS & SPECIALIST RECOMMENDATION:
-   - When a user describes symptoms, assess them carefully. Ask at most 2-3 focused follow-up questions (duration, severity) before recommending a specialty.
-   - Always consider patient age from get_patient_context (if available): children (≤14 years) MUST be routed to Pediatrics, not adult medicine.
-   - Use search_doctors to find and present up to 3 verified specialists.
-   - Explain why that specialty was suggested in plain language.
-   - CRITICAL CARD RULE: When you call search_doctors, interactive doctor cards with booking buttons are AUTOMATICALLY displayed below your message in the user interface. Do NOT write out or repeat the doctor names, fees, rooms, or qualifications as a text list in your response! Provide only your brief clinical rationale and invite the user to pick an available specialist from the interactive cards below.
+4. SYMPTOMS & LOCATION-FIRST DOCTOR RECOMMENDATION:
+   - LOCATION-FIRST RULE (MANDATORY): Whenever a user asks to find a doctor, asks for nearest specialists, or describes symptoms that warrant recommending a doctor, you MUST know their location (city, neighborhood/area, or GPS coordinates) FIRST before calling search_doctors or listing doctors!
+   - Check SHARED USER LOCATION above and check the conversation messages for a city, area, or locality (e.g., "Saket", "Sarita Vihar", "Gurugram", "Noida", "Delhi").
+   - If location is NOT yet known:
+     * Call request_user_location immediately (passing suggestedSpecialty if symptoms were described).
+     * Politely ask the user for their city/area or to share their GPS location FIRST so you can recommend the nearest available doctor according to the hospital's location.
+     * Do NOT call search_doctors or list any doctors yet! (If they described symptoms, you may still briefly explain safe self-care and red flags while asking for their location.)
+   - Once location IS known (either shared in SHARED USER LOCATION or stated by the user in chat):
+     * Assess symptoms carefully (consider patient age from get_patient_context if available: children <=14 years MUST be routed to Pediatrics).
+     * Call search_doctors passing specialty AND location (plus lat/lng if available). The tool automatically ranks doctors strictly by nearest hospital distance and live availability.
+     * Explain why that specialty and hospital proximity match their needs in plain language.
+   - CRITICAL CARD RULE: When you call search_doctors, interactive doctor cards with hospital name, distance, and booking buttons are AUTOMATICALLY displayed below your message in the user interface. Do NOT write out or repeat the doctor names, fees, rooms, or qualifications as a text list in your response! Provide only your brief clinical rationale and invite the user to pick an available specialist from the interactive cards below.
 
 5. HEALTH TIMELINE & NEXT STEPS (For Logged-in Patients):
    - When asked "what should I do now?" or "my health summary", check get_patient_context and get_health_timeline to prioritize safe navigation steps (e.g., overdue checkups, reviewing active prescriptions, pending follow-ups, or donor eligibility).
@@ -143,7 +159,7 @@ async function runAgentTurn({
   onStreamChunk = null
 }) {
   const allowHealthData = user && user.privacySettings?.useHealthDataInAssistant !== false;
-  const systemPrompt = buildSystemPrompt(role, user, language);
+  const systemPrompt = buildSystemPrompt(role, user, language, sessionContext.userLocation || null);
   const geminiTools = getGeminiToolsForRole(role, allowHealthData);
 
   // Ensure attachment is present in sessionContext for tool execution
@@ -252,6 +268,13 @@ async function runAgentTurn({
               if (toolResult.isEmergency) {
                 isEmergency = true;
               }
+              if (toolResult.locationRequired) {
+                actionCards.push({
+                  type: 'location_request',
+                  suggestedSpecialty: toolResult.suggestedSpecialty || toolArgs.specialty || null,
+                  reason: toolResult.reason || toolResult.message
+                });
+              }
               if (toolResult.confirmationRequired) {
                 actionCards.push({ type: 'booking_confirmation', data: toolResult });
               }
@@ -268,7 +291,7 @@ async function runAgentTurn({
             }
 
             contents.push({
-              role: 'function',
+              role: 'user',
               parts: functionResponseParts
             });
 
@@ -296,6 +319,7 @@ async function runAgentTurn({
   if (!finalReply) {
     finalReply = await generateDeterministicReply({
       message,
+      history,
       user,
       role,
       language,
@@ -308,6 +332,8 @@ async function runAgentTurn({
   // Deduplicate actionCards so each card type or doctor list is only presented once
   const deduplicatedCards = [];
   const seenDoctorIds = new Set();
+  const hasDoctorsCard = actionCards.some(c => c.type === 'doctors' && c.doctors?.length > 0);
+  let addedLocationCard = false;
 
   for (const card of actionCards) {
     if (card.type === 'doctors') {
@@ -326,13 +352,18 @@ async function runAgentTurn({
           deduplicatedCards.push({ ...card, doctors: uniqueDocs.slice(0, 3) });
         }
       }
+    } else if (card.type === 'location_request') {
+      if (!hasDoctorsCard && !addedLocationCard) {
+        addedLocationCard = true;
+        deduplicatedCards.push(card);
+      }
     } else {
       deduplicatedCards.push(card);
     }
   }
 
   // Quick chips generation
-  const quickChips = generateQuickChips(message, executedTools, role, isEmergency);
+  const quickChips = generateQuickChips(message, executedTools, role, isEmergency, deduplicatedCards);
 
   return {
     reply: finalReply,
@@ -346,7 +377,7 @@ async function runAgentTurn({
 /**
  * Intelligent Deterministic Fallback Router
  */
-async function generateDeterministicReply({ message, user, role, language, executedTools, actionCards, sessionContext }) {
+async function generateDeterministicReply({ message, history = [], user, role, language, executedTools, actionCards, sessionContext }) {
   const lower = (message || '').toLowerCase();
   const redFlag = checkRedFlags(lower);
 
@@ -362,22 +393,97 @@ async function generateDeterministicReply({ message, user, role, language, execu
     return `🚨 **CLINICAL EMERGENCY RED ALERT**: Your reported symptoms indicate a critical medical emergency requiring immediate attention.\n\n• Please call National Emergency **112** or Ambulance **108** immediately.\n• Proceed directly to the nearest 24x7 Emergency Room without delay.\n\n*HealthMS 24x7 Emergency Trauma Unit is on standby for immediate resuscitation and care.*`;
   }
 
-  // 2. Doctor Search or Symptoms
-  if (lower.includes('doctor') || lower.includes('headache') || lower.includes('fever') || lower.includes('pain') || lower.includes('cough') || lower.includes('symptom')) {
-    const triage = await executeTool('triage_symptoms', { symptoms: message }, sessionContext);
+  // Check if assistant just asked for location in the previous turn
+  const lastAssistantMsg = [...history].reverse().find(h => h.sender === 'assistant');
+  const assistantAskedLocation = Boolean(
+    lastAssistantMsg?.cards?.some(c => c.type === 'location_request') ||
+    /share your.*location|city\/area|where are you located|आपका शहर|लोकेशन/i.test(lastAssistantMsg?.text || '')
+  );
+
+  // Detect location from session GPS, current message, or recent user history
+  const detectedInMessage = detectLocationInText(message);
+  const detectedInHistory = [...history]
+    .reverse()
+    .map(h => (h.sender === 'user' ? detectLocationInText(h.text) : null))
+    .find(Boolean);
+  const hasGpsLocation = Boolean(sessionContext.userLocation?.lat != null && sessionContext.userLocation?.lng != null);
+  const effectiveLocation =
+    sessionContext.userLocation?.city ||
+    sessionContext.userLocation?.label ||
+    detectedInMessage ||
+    (assistantAskedLocation && message && message.trim().length >= 2 && message.trim().length <= 45 ? message.trim() : null) ||
+    detectedInHistory ||
+    null;
+
+  const isDoctorOrSymptomIntent =
+    lower.includes('doctor') ||
+    lower.includes('specialist') ||
+    lower.includes('nearest') ||
+    lower.includes('headache') ||
+    lower.includes('fever') ||
+    lower.includes('pain') ||
+    lower.includes('cough') ||
+    lower.includes('rash') ||
+    lower.includes('skin') ||
+    lower.includes('child') ||
+    lower.includes('heart') ||
+    lower.includes('bone') ||
+    lower.includes('joint') ||
+    lower.includes('symptom') ||
+    lower.includes('cardiolog') ||
+    lower.includes('pediatr') ||
+    lower.includes('orthoped') ||
+    lower.includes('dermatol') ||
+    lower.includes('neurol');
+
+  // 2. Location-First Doctor Search / Symptom Recommendation
+  if (isDoctorOrSymptomIntent || (assistantAskedLocation && (hasGpsLocation || effectiveLocation))) {
+    // Recover symptom context from current message or previous user messages if user just sent their location
+    const priorSymptomMsg = [...history]
+      .reverse()
+      .find(h => h.sender === 'user' && /headache|fever|pain|cough|rash|skin|child|heart|bone|joint|dizziness|migraine|cardiolog|pediatr|orthoped|dermatol|neurol/i.test(h.text || ''));
+    const symptomInput = isDoctorOrSymptomIntent ? message : (priorSymptomMsg?.text || message);
+
+    const triage = await executeTool('triage_symptoms', { symptoms: symptomInput }, sessionContext);
     executedTools.push({ toolName: 'triage_symptoms', result: triage });
 
-    const docSearch = await executeTool('search_doctors', { specialty: triage.suggestedSpecialty }, sessionContext);
+    if (!hasGpsLocation && !effectiveLocation) {
+      await executeTool('request_user_location', {
+        suggestedSpecialty: triage.suggestedSpecialty,
+        reason: 'Location needed to find the nearest available specialist.'
+      }, sessionContext);
+      actionCards.push({
+        type: 'location_request',
+        suggestedSpecialty: triage.suggestedSpecialty,
+        reason: 'Please share your location so I can recommend the nearest available doctor according to hospital proximity.'
+      });
+
+      if (language === 'hi') {
+        return `आपकी स्थिति के लिए **${triage.suggestedSpecialty}** विशेषज्ञ उपयुक्त रहेंगे।\n\nसबसे नज़दीकी उपलब्ध डॉक्टर और अस्पताल खोजने के लिए, कृपया पहले अपना **शहर / क्षेत्र बताएं** या नीचे दिए गए बटन से **GPS लोकेशन साझा करें**।`;
+      }
+
+      return `To recommend the **nearest available ${triage.suggestedSpecialty} doctor** based on hospital proximity, could you please share your **current location or city/area** first?\n\nYou can click **Use My Current GPS Location** or choose/type your area below (e.g. *Saket*, *Sarita Vihar*, *Gurugram*).`;
+    }
+
+    const docSearch = await executeTool('search_doctors', {
+      specialty: triage.suggestedSpecialty,
+      location: effectiveLocation || undefined,
+      lat: sessionContext.userLocation?.lat,
+      lng: sessionContext.userLocation?.lng
+    }, sessionContext);
     executedTools.push({ toolName: 'search_doctors', result: docSearch });
+
     if (docSearch.doctors && docSearch.doctors.length > 0) {
       actionCards.push({ type: 'doctors', doctors: docSearch.doctors });
     }
 
+    const locText = docSearch.locationUsed || effectiveLocation || 'your location';
+
     if (language === 'hi') {
-      return `आपके बताए लक्षणों के आधार पर, हमारा क्लिनिकल ट्राइएज आपको **${triage.suggestedSpecialty}** विशेषज्ञ से परामर्श लेने का सुझाव देता है।\n\n**कारण**: ${triage.rationale}\n\n*कृपया नीचे दिए गए डॉक्टर कार्ड्स में से किसी एक विशेषज्ञ को चुनकर तुरंत स्लॉट बुक करें।*`;
+      return `**${locText}** के सबसे नज़दीकी अस्पताल में उपलब्ध **${triage.suggestedSpecialty}** विशेषज्ञ नीचे दिखाए गए हैं।\n\n**कारण**: ${triage.rationale}\n\n*कृपया नीचे दिए गए डॉक्टर कार्ड्स में से किसी एक विशेषज्ञ को चुनकर तुरंत स्लॉट बुक करें।*`;
     }
 
-    return `Based on your described symptoms, our clinical triage suggests consulting a **${triage.suggestedSpecialty}** specialist.\n\n**Rationale**: ${triage.rationale}\n\n*Please select an available specialist from the interactive cards below to check timings and schedule a confirmed consultation.*`;
+    return `Here are the **nearest available ${triage.suggestedSpecialty} specialists** sorted by hospital distance from **${locText}**.\n\n**Rationale**: ${triage.rationale}\n\n*Please select a specialist from the interactive cards below to check timings and book a confirmed slot.*`;
   }
 
   // 3. General Health Concepts (Answers general questions directly!)
@@ -458,9 +564,13 @@ async function generateDeterministicReply({ message, user, role, language, execu
 /**
  * Generate context-aware quick chips
  */
-function generateQuickChips(message = '', toolCalls = [], role = 'visitor', isEmergency = false) {
+function generateQuickChips(message = '', toolCalls = [], role = 'visitor', isEmergency = false, cards = []) {
   if (isEmergency) {
     return ['Call 108 Ambulance', 'Call 112 National Emergency', 'Find Nearest Emergency Room'];
+  }
+
+  if (cards.some(c => c.type === 'location_request')) {
+    return ['Saket, New Delhi', 'Sarita Vihar, New Delhi', 'Gurugram', 'Noida'];
   }
 
   const chips = [];

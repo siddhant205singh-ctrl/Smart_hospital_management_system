@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTranslation } from 'react-i18next';
 import OtpInputSixBox from '../../components/auth/OtpInputSixBox';
+import GoogleSignInButton from '../../components/auth/GoogleSignInButton';
 import { 
   Activity, 
   Lock, 
@@ -13,16 +14,20 @@ import {
   Clock, 
   XCircle, 
   AlertTriangle,
-  KeyRound
+  KeyRound,
+  UserPlus
 } from 'lucide-react';
 
 export default function LoginPage() {
-  const { login, complete2faLogin, quickSwitchDemoRole } = useAuth();
+  const { login, complete2faLogin, googleLogin, quickSwitchDemoRole } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [googleRoleHint, setGoogleRoleHint] = useState('patient');
+  const [noProfAccountAlert, setNoProfAccountAlert] = useState(null);
   const [error, setError] = useState('');
   const [statusAlert, setStatusAlert] = useState(null); // { status, message, email, role, rejectionReason, canResubmit, locked, remainingMinutes }
   const [loading, setLoading] = useState(false);
@@ -33,6 +38,17 @@ export default function LoginPage() {
   const [devOtp2fa, setDevOtp2fa] = useState('');
   const [twoFactorSubmitting, setTwoFactorSubmitting] = useState(false);
   const [twoFactorError, setTwoFactorError] = useState('');
+
+  useEffect(() => {
+    if (location.state?.requires2FA && location.state?.email) {
+      setEmail(location.state.email);
+      setShow2faModal(true);
+      if (location.state.devOtpCode) {
+        setDevOtp2fa(location.state.devOtpCode);
+        setTwoFactorOtp(location.state.devOtpCode);
+      }
+    }
+  }, [location.state]);
 
   const routeByRole = (userRole) => {
     if (userRole === 'doctor') navigate('/doctor-console');
@@ -104,6 +120,76 @@ export default function LoginPage() {
       setTwoFactorError(err.response?.data?.error || 'Invalid 2FA code. Please retry.');
     } finally {
       setTwoFactorSubmitting(false);
+    }
+  };
+
+  const handleGoogleCredential = async (credential) => {
+    setError('');
+    setStatusAlert(null);
+    setNoProfAccountAlert(null);
+    setLoading(true);
+    try {
+      const data = await googleLogin({
+        credential,
+        intent: 'login',
+        role: googleRoleHint
+      });
+
+      if (data.action === 'complete_profile') {
+        navigate('/complete-profile', {
+          state: { onboardingToken: data.onboardingToken, user: data.user }
+        });
+        return;
+      }
+
+      if (data.action === 'link_required') {
+        navigate('/link-google', {
+          state: { linkRequestId: data.linkRequestId, email: data.email, hasPassword: data.hasPassword }
+        });
+        return;
+      }
+
+      if (data.requires2FA) {
+        setEmail(data.email || '');
+        setShow2faModal(true);
+        if (data.devOtpCode) {
+          setDevOtp2fa(data.devOtpCode);
+          setTwoFactorOtp(data.devOtpCode);
+        }
+        return;
+      }
+
+      if (data.user) {
+        routeByRole(data.user.role);
+      }
+    } catch (err) {
+      const resp = err.response?.data;
+      if (resp?.action === 'no_professional_account') {
+        setNoProfAccountAlert({
+          role: resp.role,
+          message: resp.error,
+          registerPath: resp.registerPath
+        });
+      } else if (resp?.status) {
+        setStatusAlert({
+          status: resp.status,
+          message: resp.error || resp.message,
+          email: resp.email || '',
+          role: resp.role,
+          rejectionReason: resp.rejectionReason,
+          canResubmit: resp.canResubmit
+        });
+      } else if (resp?.locked) {
+        setStatusAlert({
+          locked: true,
+          remainingMinutes: resp.remainingMinutes,
+          message: resp.error
+        });
+      } else {
+        setError(resp?.error || t('auth.googleVerifyFailed', 'Google verification failed. Please try again.'));
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -315,11 +401,57 @@ export default function LoginPage() {
           </div>
         )}
 
-        {error && !statusAlert && (
+        {noProfAccountAlert && (
+          <div className="p-4 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 rounded-2xl text-xs text-indigo-900 dark:text-indigo-200 space-y-2">
+            <div className="flex items-center space-x-1.5 font-bold">
+              <UserPlus className="w-4 h-4 text-indigo-600" />
+              <span>{t('google.noProfAccountTitle', 'Professional Registration Required')}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed">{noProfAccountAlert.message}</p>
+            <Link
+              to={noProfAccountAlert.registerPath || '/register'}
+              className="inline-flex items-center space-x-1 font-bold text-indigo-700 dark:text-indigo-300 hover:underline pt-1"
+            >
+              <span>{t('google.registerRoleLink', 'Register & Submit Credentials for This Role')}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        )}
+
+        {error && !statusAlert && !noProfAccountAlert && (
           <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl">
             {error}
           </div>
         )}
+
+        {/* Continue with Google */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-500">{t('google.signingInAs', 'Google sign-in role:')}</span>
+            <select
+              value={googleRoleHint}
+              onChange={(e) => setGoogleRoleHint(e.target.value)}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-[11px] focus:outline-none"
+            >
+              <option value="patient">{t('auth.patientRole', 'Patient')}</option>
+              <option value="doctor">{t('auth.doctorRole', 'Doctor')}</option>
+              <option value="hospital_admin">{t('nav.roleAdmin', 'Hospital Admin')}</option>
+              <option value="blood_bank_officer">{t('nav.roleBloodOfficer', 'Blood Bank Officer')}</option>
+            </select>
+          </div>
+
+          <GoogleSignInButton
+            onCredential={handleGoogleCredential}
+            onError={(msg) => setError(msg)}
+            intent="login"
+            role={googleRoleHint}
+            text="continue_with"
+            useOneTap={true}
+            showDivider={true}
+            dividerPosition="bottom"
+            disabled={loading}
+          />
+        </div>
 
         {/* Login Form */}
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">

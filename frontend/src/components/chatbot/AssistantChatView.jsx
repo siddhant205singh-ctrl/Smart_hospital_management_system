@@ -27,7 +27,10 @@ import {
   Paperclip,
   FileText,
   Image as ImageIcon,
-  Loader2
+  Loader2,
+  MapPin,
+  Building2,
+  Navigation
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
@@ -133,6 +136,11 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
   // Booking Confirmation Modal State
   const [bookingConfirmationModal, setBookingConfirmationModal] = useState(null);
   const [isBookingSubmitting, setIsBookingSubmitting] = useState(false);
+
+  // User Location State (GPS or Selected City/Area)
+  const [userLocation, setUserLocation] = useState(null);
+  const [detectingLocation, setDetectingLocation] = useState(false);
+  const [locationError, setLocationError] = useState('');
 
   const [quickChips, setQuickChips] = useState([
     'Check my symptoms',
@@ -251,6 +259,8 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
   };
 
   const startNewChat = async () => {
+    setUserLocation(null);
+    setLocationError('');
     try {
       const res = await api.post('/ai/sessions', {});
       if (res.data?.success && res.data.session) {
@@ -262,6 +272,56 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
       setActiveSessionId(`local_${Date.now()}`);
       setWelcomeMessage();
     }
+  };
+
+  const handleRequestGpsLocation = (autoSubmit = true, suggestedSpecialty = null) => {
+    if (!('geolocation' in navigator)) {
+      setLocationError('GPS is not supported by this browser. Please choose or type your city/area below.');
+      return;
+    }
+    setDetectingLocation(true);
+    setLocationError('');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const loc = {
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          label: 'Current GPS Location'
+        };
+        setUserLocation(loc);
+        setDetectingLocation(false);
+        if (autoSubmit) {
+          const promptText = suggestedSpecialty
+            ? `Here is my current GPS location. Please recommend the nearest available ${suggestedSpecialty} doctor.`
+            : 'Here is my current GPS location. Please recommend the nearest available doctor.';
+          sendMessage(promptText, null, loc);
+        }
+      },
+      (err) => {
+        setDetectingLocation(false);
+        setLocationError(
+          err.code === 1
+            ? 'Location permission denied. Please choose an area below or type your city/locality in the chat.'
+            : 'Unable to detect GPS location. Please select or type your city/area.'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  };
+
+  const handleSelectPresetLocation = (areaLabel, coords, suggestedSpecialty = null) => {
+    const loc = {
+      lat: coords.lat,
+      lng: coords.lng,
+      city: areaLabel,
+      label: areaLabel
+    };
+    setUserLocation(loc);
+    setLocationError('');
+    const promptText = suggestedSpecialty
+      ? `My location is ${areaLabel}. Please recommend the nearest available ${suggestedSpecialty} doctor.`
+      : `My location is ${areaLabel}. Please recommend the nearest available doctor.`;
+    sendMessage(promptText, null, loc);
   };
 
   const dismissPrivacyNotice = async () => {
@@ -343,9 +403,10 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
     }
   };
 
-  const sendMessage = async (textToSend, customSymptoms = null) => {
+  const sendMessage = async (textToSend, customSymptoms = null, overrideLocation = null) => {
     const symptomsToSend = customSymptoms || selectedSymptoms;
     const query = (textToSend || input).trim();
+    const effectiveLocation = overrideLocation || userLocation;
 
     if (!query && symptomsToSend.length === 0 && !attachedFile) return;
 
@@ -381,6 +442,7 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
           currentSymptoms: symptomsToSend,
           sessionId: activeSessionId,
           language: chatLanguage,
+          userLocation: effectiveLocation,
           attachment: currentAttachment ? {
             fileUrl: currentAttachment.fileUrl,
             fileName: currentAttachment.fileName,
@@ -463,6 +525,7 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
           currentSymptoms: symptomsToSend,
           sessionId: activeSessionId,
           language: chatLanguage,
+          userLocation: effectiveLocation,
           attachment: currentAttachment ? {
             fileUrl: currentAttachment.fileUrl,
             fileName: currentAttachment.fileName,
@@ -534,6 +597,34 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
         </div>
 
         <div className="flex items-center space-x-1.5">
+          {/* Location Pin Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              if (userLocation) {
+                setUserLocation(null);
+              } else {
+                handleRequestGpsLocation(false);
+              }
+            }}
+            disabled={detectingLocation}
+            className={`px-2 py-1 rounded-lg text-[10px] font-bold transition flex items-center space-x-1 ${
+              userLocation
+                ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-300/40'
+                : 'bg-white/10 hover:bg-white/20 text-teal-100'
+            }`}
+            title={userLocation ? `Location active: ${userLocation.label}. Click to clear.` : 'Share current GPS location'}
+          >
+            {detectingLocation ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <MapPin className="w-3 h-3" />
+            )}
+            <span className="hidden sm:inline max-w-[95px] truncate">
+              {userLocation ? userLocation.label : 'Location'}
+            </span>
+          </button>
+
           {/* Language Toggle */}
           <button
             onClick={() => setChatLanguage(prev => prev === 'en' ? 'hi' : (prev === 'hi' ? 'hinglish' : 'en'))}
@@ -679,10 +770,63 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
               {/* Message Content rendered with Markdown */}
               <SimpleMarkdown content={m.text} />
 
-              {/* Render Cards (Doctors, Emergency, Booking) */}
+              {/* Render Cards (Location Request, Doctors, Emergency, Booking) */}
               {(() => {
                 const renderedDocIds = new Set();
                 return m.cards?.map((card, cIdx) => {
+                  if (card.type === 'location_request') {
+                    const presetLocations = [
+                      { label: 'Saket, New Delhi', lat: 28.5284, lng: 77.2140 },
+                      { label: 'Sarita Vihar, New Delhi', lat: 28.5355, lng: 77.2910 },
+                      { label: 'Gurugram', lat: 28.4595, lng: 77.0725 },
+                      { label: 'Noida', lat: 28.5355, lng: 77.3910 }
+                    ];
+                    return (
+                      <div key={cIdx} className="mt-3 p-3 rounded-2xl bg-teal-50/90 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 space-y-2.5 text-xs">
+                        <div className="flex items-center space-x-1.5 font-bold text-teal-900 dark:text-teal-200">
+                          <MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                          <span>Share Location for Nearest Doctor</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRequestGpsLocation(true, card.suggestedSpecialty)}
+                          disabled={detectingLocation || loading}
+                          className="w-full py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-1.5 disabled:opacity-60"
+                        >
+                          {detectingLocation ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Navigation className="w-3.5 h-3.5" />
+                          )}
+                          <span>{detectingLocation ? 'Detecting GPS Location...' : 'Use My Current GPS Location'}</span>
+                        </button>
+                        {locationError && (
+                          <p className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
+                            {locationError}
+                          </p>
+                        )}
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">
+                            Or select an area / type your city below:
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {presetLocations.map((loc) => (
+                              <button
+                                key={loc.label}
+                                type="button"
+                                disabled={loading}
+                                onClick={() => handleSelectPresetLocation(loc.label, loc, card.suggestedSpecialty)}
+                                className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-700 text-[10px] font-semibold transition"
+                              >
+                                📍 {loc.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
                   if (card.type === 'doctors' && card.doctors?.length > 0) {
                     const uniqueDoctors = card.doctors.filter(doc => {
                       const id = (doc.id || doc._id || doc.name).toString();
@@ -695,28 +839,50 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
                     return (
                       <div key={cIdx} className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-700 space-y-2">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300 block">
-                          Recommended Available Specialists
+                          Nearest Available Specialists
                         </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 gap-2">
                           {uniqueDoctors.map((doc, dIdx) => (
                             <div
                               key={dIdx}
-                              className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-700/60 border border-slate-200 dark:border-slate-600 flex items-center justify-between text-xs"
+                              className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-700/60 border border-slate-200 dark:border-slate-600 flex items-center justify-between gap-2 text-xs"
                             >
-                              <div>
-                                <span className="font-bold text-slate-900 dark:text-white block">
-                                  {doc.name}
-                                </span>
-                                <span className="text-slate-500 text-[10px] block">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <span className="font-bold text-slate-900 dark:text-white">
+                                    {doc.name}
+                                  </span>
+                                  <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-bold uppercase ${
+                                    doc.liveStatus === 'available'
+                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                                      : doc.liveStatus === 'in_consultation'
+                                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                                      : 'bg-slate-200 text-slate-600 dark:bg-slate-600 dark:text-slate-300'
+                                  }`}>
+                                    {doc.liveStatus === 'available' ? 'Available' : doc.liveStatus === 'in_consultation' ? 'Consulting' : 'On Break'}
+                                  </span>
+                                </div>
+                                <span className="text-slate-500 dark:text-slate-300 text-[10px] block">
                                   {doc.specialty} • {doc.qualifications || 'MBBS'}
                                 </span>
+                                {doc.hospitalName && (
+                                  <div className="flex items-center flex-wrap gap-1 text-[10px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                    <Building2 className="w-3 h-3 text-teal-600 dark:text-teal-400 flex-shrink-0" />
+                                    <span className="font-medium truncate">{doc.hospitalName}</span>
+                                    {(doc.distanceLabel || doc.hospitalCity) && (
+                                      <span className="px-1.5 py-0.2 rounded bg-teal-100/80 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200 font-bold text-[9px]">
+                                        📍 {doc.distanceLabel || doc.hospitalCity}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                                 <span className="text-teal-600 dark:text-teal-400 font-bold text-[10px] block mt-0.5">
                                   OPD Room {doc.roomNumber} • Fee: ₹{doc.consultationFee}
                                 </span>
                               </div>
                               <button
                                 onClick={() => handleBookingInitiate(doc)}
-                                className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-xs transition shadow-sm"
+                                className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-xs transition shadow-sm flex-shrink-0"
                               >
                                 Book Slot
                               </button>

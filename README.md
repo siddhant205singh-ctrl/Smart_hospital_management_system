@@ -119,8 +119,51 @@ npm run dev      # Runs backend API & Socket.IO on http://localhost:5000
 ```bash
 cd frontend
 npm install
+cp .env.example .env
+# Add VITE_GOOGLE_CLIENT_ID to frontend/.env (and GOOGLE_CLIENT_ID to backend/.env)
 npm run dev      # Runs React Vite application on http://localhost:5173
 ```
+
+---
+
+## 🔐 Google Cloud Setup ("Continue with Google")
+
+Follow these steps to enable Google Sign-In & Sign-Up locally and in production:
+
+1. **Create a Google Cloud Project**:
+   - Open the [Google Cloud Console](https://console.cloud.google.com/).
+   - Click the project selector at the top -> **New Project** -> name it `SmartCare` (or similar) -> **Create**.
+2. **Configure the OAuth Consent Screen**:
+   - Go to **Google Auth platform** (or **APIs & Services** -> **OAuth consent screen**).
+   - Choose **External** user type (unless restricted to a Google Workspace org) and click **Create**.
+   - Fill in **App name** (`SmartCare`), **User support email**, and **Developer contact email**.
+   - Add only minimal scopes: `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`.
+   - **Testing mode & Test Users**: While the app's publishing status is **Testing**, Google blocks sign-in for anyone not listed. Under **Audience / Test users**, click **Add Users** and add every Google email you will test with (up to 100 test users). Publish to **In Production** when ready for public patients.
+3. **Create an OAuth Client ID (Web application)**:
+   - Go to **Clients** (or **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID**).
+   - Select **Application type: Web application** and name it `SmartCare Web`.
+   - Under **Authorized JavaScript origins**, add:
+     - `http://localhost:5173` (local Vite dev server)
+     - Your production frontend URL (e.g., `https://smartcare-app.vercel.app`)
+   - Under **Authorized redirect URIs** (used by the redirect fallback when popups are blocked), add:
+     - `http://localhost:5173/auth/google/callback`
+     - `https://smartcare-app.vercel.app/auth/google/callback`
+   - Click **Create** and copy the **Client ID** and **Client Secret**.
+4. **Configure Environment Variables**:
+   - **Backend (`backend/.env`)**:
+     ```env
+     GOOGLE_CLIENT_ID=<your-client-id>.apps.googleusercontent.com
+     GOOGLE_CLIENT_SECRET=<your-client-secret>
+     GOOGLE_REDIRECT_URI=http://localhost:5173/auth/google/callback
+     ALLOW_SUPER_ADMIN_GOOGLE_LOGIN=false
+     REQUIRE_2FA_AFTER_GOOGLE_FOR_PROFESSIONALS=true
+     ```
+     *(Note: `GOOGLE_CLIENT_SECRET` is only needed for the redirect fallback; never put it in `frontend/.env`.)*
+   - **Frontend (`frontend/.env`)**:
+     ```env
+     VITE_GOOGLE_CLIENT_ID=<your-client-id>.apps.googleusercontent.com
+     ```
+   - Restart both servers after editing `.env` files.
 
 ---
 

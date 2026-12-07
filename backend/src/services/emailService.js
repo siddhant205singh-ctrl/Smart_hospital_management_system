@@ -175,7 +175,7 @@ const sendMail = async ({ to, subject, html, text }) => {
 /**
  * High-level OTP sender matching purpose
  */
-const sendOtpEmail = async ({ to, name, otp, purpose, expiryMinutes = 10, ipAddress, deviceInfo }) => {
+const sendOtpEmail = async ({ to, name, otp, purpose, expiryMinutes = 10, ipAddress, deviceInfo, isGoogleOnly = false }) => {
   let subject = 'HealthMS Verification Code';
   let html = '';
 
@@ -186,11 +186,15 @@ const sendOtpEmail = async ({ to, name, otp, purpose, expiryMinutes = 10, ipAddr
       break;
     case 'forgot_password':
       subject = 'HealthMS Password Reset Verification Code';
-      html = emailTemplates.passwordResetOtp({ name, otp, expiryMinutes });
+      html = emailTemplates.passwordResetOtp({ name, otp, expiryMinutes, isGoogleOnly });
       break;
     case 'login_2fa':
       subject = 'HealthMS Two-Factor Authentication Login Code';
       html = emailTemplates.login2faOtp({ name, otp, expiryMinutes, ipAddress, deviceInfo });
+      break;
+    case 'link_google':
+      subject = 'SmartCare Google Account Link Confirmation Code';
+      html = emailTemplates.linkGoogleOtp({ name, otp, expiryMinutes });
       break;
     case 'change_email':
       subject = 'HealthMS Email Change Verification Code';

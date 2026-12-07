@@ -123,6 +123,10 @@ export default function ForgotPasswordPage() {
           </p>
         </div>
 
+        <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-800 dark:text-blue-200">
+          <strong>Signed up with Google?</strong> You can sign in directly with Google, or use this verified email OTP flow to set a backup password for your account.
+        </div>
+
         {errorMessage && (
           <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start space-x-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />

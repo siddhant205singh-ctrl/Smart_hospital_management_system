@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import api from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 import PasswordStrengthMeter from '../../components/auth/PasswordStrengthMeter';
+import GoogleSignInButton from '../../components/auth/GoogleSignInButton';
 import { 
   User, 
   Stethoscope, 
@@ -23,6 +25,8 @@ import {
 export default function RegisterWizardPage() {
   const { role: routeRole } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const { googleLogin } = useAuth();
 
   // Normalize role
   const role = routeRole || 'patient';
@@ -33,6 +37,8 @@ export default function RegisterWizardPage() {
   const [errorMessage, setErrorMessage] = useState('');
   const [alreadyActive, setAlreadyActive] = useState(false);
   const [emailWarning, setEmailWarning] = useState('');
+  const [googlePrefillToken, setGooglePrefillToken] = useState('');
+  const [googlePrefillEmail, setGooglePrefillEmail] = useState('');
 
   // Form Fields
   const [formData, setFormData] = useState({
@@ -99,6 +105,57 @@ export default function RegisterWizardPage() {
     }
   }, [role]);
 
+  // Hydrate Google prefill if returning from redirect callback
+  useEffect(() => {
+    const prefill = location.state?.googlePrefill;
+    if (prefill?.prefillToken && prefill?.profile) {
+      setGooglePrefillToken(prefill.prefillToken);
+      setGooglePrefillEmail(prefill.profile.email);
+      setFormData(prev => ({
+        ...prev,
+        name: prefill.profile.name || prev.name,
+        email: prefill.profile.email || prev.email
+      }));
+    }
+  }, [location.state]);
+
+  const handleGooglePrefillOrSignup = async (credential) => {
+    setErrorMessage('');
+    setAlreadyActive(false);
+    try {
+      if (role === 'patient') {
+        const res = await googleLogin({ credential, intent: 'login', role: 'patient' });
+        if (res.action === 'complete_profile') {
+          navigate('/complete-profile', { state: { onboardingToken: res.onboardingToken, user: res.user } });
+          return;
+        }
+        if (res.action === 'link_required') {
+          navigate('/link-google', { state: { linkRequestId: res.linkRequestId, email: res.email, hasPassword: res.hasPassword } });
+          return;
+        }
+        if (res.user) {
+          navigate('/dashboard');
+        }
+        return;
+      }
+
+      const res = await googleLogin({ credential, intent: 'register_prefill', role });
+      if (res.action === 'prefill_ready' && res.prefillToken) {
+        setGooglePrefillToken(res.prefillToken);
+        setGooglePrefillEmail(res.profile.email);
+        setFormData(prev => ({
+          ...prev,
+          name: res.profile.name || prev.name,
+          email: res.profile.email || prev.email
+        }));
+      }
+    } catch (err) {
+      const resp = err.response?.data;
+      setErrorMessage(resp?.error || 'Google verification failed. Please try again.');
+      if (resp?.existingAccount) setAlreadyActive(true);
+    }
+  };
+
   // Handle Input Changes
   const handleInputChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -147,8 +204,13 @@ export default function RegisterWizardPage() {
     e.preventDefault();
     setErrorMessage('');
 
-    if (formData.password !== formData.confirmPassword) {
+    if ((!googlePrefillToken || formData.password) && formData.password !== formData.confirmPassword) {
       setErrorMessage('Passwords do not match. Please verify your password entry.');
+      return;
+    }
+
+    if (!googlePrefillToken && !formData.password) {
+      setErrorMessage('Please enter a password.');
       return;
     }
 
@@ -180,6 +242,17 @@ export default function RegisterWizardPage() {
         Object.keys(formData).forEach(key => {
           form.append(key, formData[key]);
         });
+        if (googlePrefillToken) {
+          form.append('googlePrefillToken', googlePrefillToken);
+        }
+
+        const handleProfSuccess = (res, normalizedRoleSlug) => {
+          if (res.data.googleVerified || res.data.status === 'pending_approval') {
+            navigate(`/account-status?email=${encodeURIComponent(formData.email)}`);
+          } else {
+            navigate(`/verify-email?email=${encodeURIComponent(formData.email)}&role=${normalizedRoleSlug}${res.data.devOtpCode ? `&devOtp=${res.data.devOtpCode}` : ''}`);
+          }
+        };
 
         // Append files
         if (role === 'doctor') {
@@ -195,7 +268,7 @@ export default function RegisterWizardPage() {
           const res = await api.post('/auth/register/doctor', form, {
             headers: { 'Content-Type': 'multipart/form-data' }
           });
-          navigate(`/verify-email?email=${encodeURIComponent(formData.email)}&role=doctor${res.data.devOtpCode ? `&devOtp=${res.data.devOtpCode}` : ''}`);
+          handleProfSuccess(res, 'doctor');
         } else if (role === 'hospital-admin') {
           if (!files.hospital_license || !files.authorization_letter) {
             setErrorMessage('Please upload both required documents: Hospital License and Authorization Letter.');
@@ -208,7 +281,7 @@ export default function RegisterWizardPage() {
           const res = await api.post('/auth/register/hospital-admin', form, {
             headers: { 'Content-Type': 'multipart/form-data' }
           });
-          navigate(`/verify-email?email=${encodeURIComponent(formData.email)}&role=hospital_admin${res.data.devOtpCode ? `&devOtp=${res.data.devOtpCode}` : ''}`);
+          handleProfSuccess(res, 'hospital_admin');
         } else if (role === 'blood-bank-officer') {
           if (!files.gov_photo_id || !files.authorization_letter) {
             setErrorMessage('Please upload Government Photo ID and Authorization Letter.');
@@ -224,7 +297,7 @@ export default function RegisterWizardPage() {
           const res = await api.post('/auth/register/blood-bank-officer', form, {
             headers: { 'Content-Type': 'multipart/form-data' }
           });
-          navigate(`/verify-email?email=${encodeURIComponent(formData.email)}&role=blood_bank_officer${res.data.devOtpCode ? `&devOtp=${res.data.devOtpCode}` : ''}`);
+          handleProfSuccess(res, 'blood_bank_officer');
         }
       }
     } catch (err) {
@@ -286,6 +359,42 @@ export default function RegisterWizardPage() {
           </div>
         )}
 
+        {!googlePrefillToken ? (
+          <GoogleSignInButton
+            onCredential={handleGooglePrefillOrSignup}
+            onError={(msg) => setErrorMessage(msg)}
+            intent={role === 'patient' ? 'login' : 'register_prefill'}
+            role={role}
+            text={role === 'patient' ? 'signup_with' : 'continue_with'}
+            showDivider={true}
+            dividerPosition="bottom"
+            labelOverride={
+              role !== 'patient'
+                ? 'Prefill your verified name & email with Google (credential upload & official approval still required)'
+                : ''
+            }
+          />
+        ) : (
+          <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between text-xs">
+            <div className="flex items-center space-x-2 text-emerald-800 dark:text-emerald-200">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                Google email verified & locked: <strong>{googlePrefillEmail}</strong>. Complete the approval application below.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setGooglePrefillToken('');
+                setGooglePrefillEmail('');
+              }}
+              className="text-[11px] font-bold text-slate-500 hover:text-rose-600 underline ml-2 shrink-0"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-6 text-xs">
           {/* Section: Basic Identity */}
           <div className="space-y-4">
@@ -298,10 +407,11 @@ export default function RegisterWizardPage() {
                   type="text"
                   name="name"
                   required
+                  readOnly={Boolean(googlePrefillToken)}
                   placeholder="e.g. Dr. Rajesh Sharma"
                   value={formData.name}
                   onChange={handleInputChange}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 ${googlePrefillToken ? 'bg-slate-100 dark:bg-slate-800/80 cursor-not-allowed' : 'bg-slate-50 dark:bg-slate-800'}`}
                 />
               </div>
 
@@ -315,10 +425,11 @@ export default function RegisterWizardPage() {
                     type="email"
                     name="email"
                     required
+                    readOnly={Boolean(googlePrefillToken)}
                     placeholder="name@hospital.org"
                     value={formData.email}
                     onChange={handleInputChange}
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    className={`w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 ${googlePrefillToken ? 'bg-slate-100 dark:bg-slate-800/80 cursor-not-allowed' : 'bg-slate-50 dark:bg-slate-800'}`}
                   />
                 </div>
                 {emailWarning && (
@@ -724,34 +835,47 @@ export default function RegisterWizardPage() {
 
           {/* Section: Password Policy & Confirmation */}
           <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Account Security</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                {googlePrefillToken ? 'Account Security (Optional Password)' : 'Account Security'}
+              </h2>
+              {googlePrefillToken && (
+                <span className="text-[11px] text-slate-400">
+                  Leave blank to sign in with Google after approval
+                </span>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Password *</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  {googlePrefillToken ? 'Optional Password' : 'Password *'}
+                </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   <input
                     type="password"
                     name="password"
-                    required
+                    required={!googlePrefillToken}
                     placeholder="••••••••••••"
                     value={formData.password}
                     onChange={handleInputChange}
                     className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
-                <PasswordStrengthMeter password={formData.password} />
+                {formData.password && <PasswordStrengthMeter password={formData.password} />}
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Confirm Password *</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  {googlePrefillToken ? 'Confirm Optional Password' : 'Confirm Password *'}
+                </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   <input
                     type="password"
                     name="confirmPassword"
-                    required
+                    required={!googlePrefillToken && Boolean(formData.password)}
                     placeholder="••••••••••••"
                     value={formData.confirmPassword}
                     onChange={handleInputChange}
@@ -804,7 +928,13 @@ export default function RegisterWizardPage() {
             disabled={submitting}
             className="w-full py-3.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl shadow-lg shadow-teal-600/30 transition flex items-center justify-center space-x-2 disabled:opacity-50"
           >
-            <span>{submitting ? 'Submitting Application & Generating OTP...' : 'Continue to Email Verification'}</span>
+            <span>
+              {submitting
+                ? 'Submitting Application...'
+                : googlePrefillToken
+                ? 'Submit Application for Official Approval'
+                : 'Continue to Email Verification'}
+            </span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>

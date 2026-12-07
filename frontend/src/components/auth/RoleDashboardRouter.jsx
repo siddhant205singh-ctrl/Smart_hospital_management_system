@@ -24,6 +24,10 @@ export default function RoleDashboardRouter() {
     return <Navigate to="/login" replace />;
   }
 
+  if (user.profileCompleted === false || user.status === 'pending_profile_completion') {
+    return <Navigate to="/complete-profile" replace />;
+  }
+
   switch (user.role) {
     case 'doctor':
       return <DoctorDashboard />;

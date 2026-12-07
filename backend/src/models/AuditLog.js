@@ -8,6 +8,7 @@ const auditLogSchema = new mongoose.Schema({
   resourceType: { 
     type: String, 
     enum: [
+      'User', 'Auth', 'OAuthLinkRequest', 'ApprovalRequest',
       'HealthRecord', 'Appointment', 'Consent', 'Queue',
       'Donor', 'Donation', 'BloodUnit', 'BloodRequest', 
       'FamilyLink', 'DonorFastTrack',

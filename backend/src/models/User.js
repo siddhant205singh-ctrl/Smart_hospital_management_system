@@ -4,8 +4,8 @@ const bcrypt = require('bcryptjs');
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  password: { type: String, required: true, minlength: 6 },
-  phone: { type: String, required: true, trim: true },
+  password: { type: String, minlength: 6 },
+  phone: { type: String, trim: true },
   role: { 
     type: String, 
     enum: ['patient', 'doctor', 'hospital_admin', 'admin', 'receptionist', 'blood_bank_officer', 'hospital', 'super_admin'],
@@ -13,11 +13,24 @@ const userSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending_email_verification', 'pending_approval', 'active', 'rejected', 'suspended'],
+    enum: ['pending_email_verification', 'pending_profile_completion', 'pending_approval', 'active', 'rejected', 'suspended'],
     default: 'pending_email_verification',
     index: true
   },
+  authProvider: { type: String, enum: ['local', 'google'], default: 'local' },
+  authProviders: [{
+    provider: { type: String, enum: ['google'], required: true },
+    providerId: { type: String, required: true },
+    email: { type: String, lowercase: true, trim: true },
+    picture: { type: String, default: '' },
+    linkedAt: { type: Date, default: Date.now }
+  }],
+  passwordSet: { type: Boolean, default: true },
   emailVerifiedAt: { type: Date },
+  emailVerificationSource: { type: String, enum: ['email_otp', 'google'], default: 'email_otp' },
+  profileCompleted: { type: Boolean, default: true },
+  lastGoogleLoginAt: { type: Date },
+  consentAcceptedAt: { type: Date },
   twoFactorEnabled: { type: Boolean, default: false },
   lastLoginAt: { type: Date },
   lastLoginIp: { type: String },
@@ -99,14 +112,20 @@ const userSchema = new mongoose.Schema({
   timestamps: true
 });
 
+userSchema.index(
+  { 'authProviders.provider': 1, 'authProviders.providerId': 1 },
+  { unique: true, partialFilterExpression: { 'authProviders.providerId': { $exists: true, $type: 'string' } } }
+);
+
 userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
+  if (!this.password || !this.isModified('password')) return next();
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
   next();
 });
 
 userSchema.methods.comparePassword = async function (candidatePassword) {
+  if (!this.password || !candidatePassword) return false;
   return await bcrypt.compare(candidatePassword, this.password);
 };
 

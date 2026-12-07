@@ -20,6 +20,14 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ error: 'User no longer exists' });
     }
 
+    if (user.profileCompleted === false || user.status === 'pending_profile_completion') {
+      return res.status(403).json({
+        error: 'Please complete your profile before accessing SmartCare.',
+        status: 'pending_profile_completion',
+        profileCompleted: false
+      });
+    }
+
     if (user.status && user.status !== 'active') {
       return res.status(403).json({
         error: `Account is currently ${user.status.replace(/_/g, ' ')}. Please complete verification or await admin approval.`,

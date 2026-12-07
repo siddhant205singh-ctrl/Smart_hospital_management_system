@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import api, { getMediaUrl } from '../../services/api';
+import GoogleSignInButton from '../../components/auth/GoogleSignInButton';
+import PasswordStrengthMeter from '../../components/auth/PasswordStrengthMeter';
 import {
   User,
   Heart,
@@ -33,13 +36,18 @@ import {
   ZoomIn,
   ZoomOut,
   ShieldCheck,
-  Pill
+  Pill,
+  Link2,
+  Monitor,
+  KeyRound,
+  LogOut
 } from 'lucide-react';
 import MedicineScannerModal from '../../components/medicines/MedicineScannerModal';
 import ManualMedicineModal from '../../components/medicines/ManualMedicineModal';
 
 export default function UserProfilePage() {
-  const { user } = useAuth();
+  const { user, refreshMe, logout } = useAuth();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('personal');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -86,9 +94,25 @@ export default function UserProfilePage() {
     doctorDetails: null
   });
 
-  // Password change state
+  // Password change & security methods state
   const [passwords, setPasswords] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [changingPass, setChangingPass] = useState(false);
+  const [authMethods, setAuthMethods] = useState({
+    passwordSet: true,
+    twoFactorEnabled: false,
+    linkedProviders: [],
+    activeSessions: []
+  });
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [setPasswordForm, setSetPasswordForm] = useState({ newPassword: '', confirmPassword: '' });
+  const [pendingLinkChallenge, setPendingLinkChallenge] = useState(null);
+  const [linkProofPassword, setLinkProofPassword] = useState('');
+  const [linkProofOtp, setLinkProofOtp] = useState('');
+  const [linkProofMethod, setLinkProofMethod] = useState('password');
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   // New item inputs
   const [newAllergy, setNewAllergy] = useState('');
@@ -142,7 +166,7 @@ export default function UserProfilePage() {
         api.get('/profile/completeness')
       ]);
 
-      const data = profileRes.data.user;
+      const data = profileRes.data.user || profileRes.data;
       setProfile({
         name: data.name || '',
         email: data.email || '',
@@ -191,6 +215,166 @@ export default function UserProfilePage() {
   useEffect(() => {
     fetchProfileData();
   }, []);
+
+  const fetchAuthMethods = async () => {
+    setSecurityLoading(true);
+    try {
+      const res = await api.get('/auth/methods');
+      setAuthMethods({
+        passwordSet: res.data.passwordSet,
+        twoFactorEnabled: res.data.twoFactorEnabled,
+        linkedProviders: res.data.linkedProviders || [],
+        activeSessions: res.data.activeSessions || []
+      });
+    } catch (err) {
+      console.error('[Security Methods Fetch Error]', err);
+    } finally {
+      setSecurityLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'security' || activeTab === 'privacy') {
+      fetchAuthMethods();
+    }
+  }, [activeTab]);
+
+  const handleToggle2FA = async () => {
+    try {
+      const res = await api.post('/auth/toggle-2fa');
+      setAuthMethods((prev) => ({ ...prev, twoFactorEnabled: res.data.twoFactorEnabled }));
+      await refreshMe();
+      showToast(res.data.message);
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to update 2FA setting', 'error');
+    }
+  };
+
+  const handleStartLinkFromSettings = async (credential) => {
+    try {
+      const res = await api.post('/auth/google/link/start', { credential });
+      if (res.data.alreadyLinked) {
+        showToast('Google account is already linked.');
+        fetchAuthMethods();
+        return;
+      }
+      setPendingLinkChallenge({
+        linkRequestId: res.data.linkRequestId,
+        googleEmail: res.data.googleEmail,
+        hasPassword: res.data.hasPassword
+      });
+      setLinkProofMethod(res.data.hasPassword ? 'password' : 'otp');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to start Google linking', 'error');
+    }
+  };
+
+  const handleSendSettingsLinkOtp = async () => {
+    if (!pendingLinkChallenge?.linkRequestId) return;
+    try {
+      const res = await api.post('/auth/google/link/start', {
+        linkRequestId: pendingLinkChallenge.linkRequestId,
+        method: 'otp'
+      });
+      showToast(res.data.devOtpCode ? `Code sent (Dev OTP: ${res.data.devOtpCode})` : 'Confirmation code sent to your email.');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to dispatch OTP', 'error');
+    }
+  };
+
+  const handleConfirmLinkFromSettings = async (e) => {
+    e.preventDefault();
+    if (!pendingLinkChallenge?.linkRequestId) return;
+    try {
+      await api.post('/auth/google/link/confirm', {
+        linkRequestId: pendingLinkChallenge.linkRequestId,
+        method: linkProofMethod,
+        password: linkProofMethod === 'password' ? linkProofPassword : '',
+        otp: linkProofMethod === 'otp' ? linkProofOtp : ''
+      });
+      setPendingLinkChallenge(null);
+      setLinkProofPassword('');
+      setLinkProofOtp('');
+      await Promise.all([fetchAuthMethods(), refreshMe()]);
+      showToast('Google account linked successfully!');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Verification failed', 'error');
+    }
+  };
+
+  const handleUnlinkGoogle = async () => {
+    if (!window.confirm('Unlink Google sign-in from your account?')) return;
+    try {
+      await api.delete('/auth/google/unlink');
+      await Promise.all([fetchAuthMethods(), refreshMe()]);
+      showToast('Google sign-in unlinked.');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Cannot unlink Google sign-in', 'error');
+    }
+  };
+
+  const handleSetPasswordWithGoogleReauth = async (credential) => {
+    if (!setPasswordForm.newPassword || setPasswordForm.newPassword !== setPasswordForm.confirmPassword) {
+      showToast('Please enter matching new passwords before verifying with Google.', 'error');
+      return;
+    }
+    try {
+      const res = await api.post('/auth/set-password', {
+        credential,
+        newPassword: setPasswordForm.newPassword,
+        confirmPassword: setPasswordForm.confirmPassword
+      });
+      setSetPasswordForm({ newPassword: '', confirmPassword: '' });
+      await Promise.all([fetchAuthMethods(), refreshMe()]);
+      showToast(res.data.message || 'Password set successfully!');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to set password', 'error');
+    }
+  };
+
+  const handleRevokeSession = async (sessionId) => {
+    try {
+      await api.delete(`/auth/sessions/${sessionId}`);
+      fetchAuthMethods();
+      showToast('Session revoked.');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to revoke session', 'error');
+    }
+  };
+
+  const handleRevokeAllSessions = async () => {
+    if (!window.confirm('Revoke all active sessions? You will need to sign in again.')) return;
+    try {
+      await api.post('/auth/revoke-all-sessions');
+      await logout();
+      navigate('/login');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to revoke sessions', 'error');
+    }
+  };
+
+  const handleDeleteAccount = async ({ credential = null } = {}) => {
+    if (deleteConfirmText !== 'DELETE') {
+      showToast('Please type DELETE to confirm account deletion.', 'error');
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await api.delete('/profile/me', {
+        data: {
+          confirmDelete: true,
+          password: deletePassword || undefined,
+          credential: credential || undefined
+        }
+      });
+      await logout();
+      navigate('/', { replace: true });
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to delete account', 'error');
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
 
   const handleSaveProfile = async (e) => {
     if (e) e.preventDefault();
@@ -1528,6 +1712,88 @@ export default function UserProfilePage() {
               <span>Export Medical Data</span>
             </button>
           </div>
+
+          {/* Google Sign-In Privacy Disclosure & Account Deletion */}
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+            <div>
+              <h4 className="font-bold text-sm text-slate-900 dark:text-white">Identity & Google Sign-In Data</h4>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                If you use Continue with Google, SmartCare accesses only your verified email address, name, profile photo URL, and Google account identifier (<code>sub</code>). We never store Google access/refresh tokens or access other Google services. Read our{' '}
+                <Link to="/privacy" className="text-teal-600 underline font-semibold">Privacy Policy</Link>.
+              </p>
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h5 className="font-bold text-xs text-rose-600">Delete Account & Linked OAuth Data</h5>
+                <p className="text-[11px] text-slate-500">
+                  Permanently removes your SmartCare account, sessions, and any linked Google identifier.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeleteModal(true)}
+                className="px-4 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold text-xs rounded-xl transition flex items-center space-x-1.5 shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete My Account</span>
+              </button>
+            </div>
+          </div>
+
+          {showDeleteModal && (
+            <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm p-4 flex items-center justify-center">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 text-xs">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-base text-rose-600">Confirm Account Deletion</h4>
+                  <button type="button" onClick={() => setShowDeleteModal(false)} className="text-slate-400 hover:text-slate-600">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <p className="text-slate-500 leading-relaxed">
+                  This permanently deletes your SmartCare profile, active sessions, and linked Google identity. Type <strong>DELETE</strong> below to confirm.
+                </p>
+                <input
+                  type="text"
+                  placeholder="Type DELETE"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+
+                {authMethods.passwordSet ? (
+                  <>
+                    <input
+                      type="password"
+                      placeholder="Enter your password to verify"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                    <button
+                      type="button"
+                      disabled={deletingAccount || deleteConfirmText !== 'DELETE' || !deletePassword}
+                      onClick={() => handleDeleteAccount()}
+                      className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl disabled:opacity-50"
+                    >
+                      {deletingAccount ? 'Deleting...' : 'Permanently Delete Account'}
+                    </button>
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-slate-500">Re-authenticate with Google to confirm deletion:</p>
+                    <GoogleSignInButton
+                      onCredential={(cred) => handleDeleteAccount({ credential: cred })}
+                      onError={(msg) => showToast(msg, 'error')}
+                      showDivider={false}
+                      text="continue_with"
+                      disabled={deletingAccount || deleteConfirmText !== 'DELETE'}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2430,56 +2696,329 @@ export default function UserProfilePage() {
 
       {/* Tab 6: Security */}
       {activeTab === 'security' && (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
-          <div>
-            <h3 className="font-bold text-base text-slate-900 dark:text-white">Password & Account Security</h3>
-            <p className="text-xs text-slate-500">Ensure your account uses a strong, unique password.</p>
+        <div className="space-y-6">
+          {/* Linked Accounts */}
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center space-x-2">
+                  <Link2 className="w-4 h-4 text-teal-600" />
+                  <span>Linked Sign-In Accounts</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Manage connected login methods. You must always keep at least one active login method.
+                </p>
+              </div>
+            </div>
+
+            {(() => {
+              const googleLinked = authMethods.linkedProviders.find((p) => p.provider === 'google');
+              return (
+                <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs space-y-0.5">
+                      <div className="flex items-center space-x-2">
+                        <span className="font-bold text-sm text-slate-900 dark:text-white">Google</span>
+                        {googleLinked ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-bold">
+                            Linked
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300 text-[10px] font-bold">
+                            Not Linked
+                          </span>
+                        )}
+                      </div>
+                      {googleLinked ? (
+                        <p className="text-slate-500">
+                          Connected as <strong>{googleLinked.email}</strong>
+                          {googleLinked.linkedAt && ` • Linked ${new Date(googleLinked.linkedAt).toLocaleDateString()}`}
+                        </p>
+                      ) : (
+                        <p className="text-slate-500">Link your Google account for one-click verified sign-in.</p>
+                      )}
+                    </div>
+
+                    {googleLinked && (
+                      <div className="flex flex-col items-end gap-1">
+                        <button
+                          type="button"
+                          onClick={handleUnlinkGoogle}
+                          disabled={!authMethods.passwordSet}
+                          className="px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-bold text-xs transition disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          Unlink Google
+                        </button>
+                        {!authMethods.passwordSet && (
+                          <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                            Set a password below before unlinking Google
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {!googleLinked && !pendingLinkChallenge && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                      <GoogleSignInButton
+                        onCredential={handleStartLinkFromSettings}
+                        onError={(msg) => showToast(msg, 'error')}
+                        showDivider={false}
+                        text="continue_with"
+                        labelOverride="Link Google Sign-In to this account"
+                      />
+                    </div>
+                  )}
+
+                  {pendingLinkChallenge && (
+                    <form onSubmit={handleConfirmLinkFromSettings} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 space-y-3 text-xs">
+                      <p className="font-bold text-slate-800 dark:text-slate-200">
+                        Confirm linking Google ({pendingLinkChallenge.googleEmail})
+                      </p>
+                      <div className="flex gap-2">
+                        {pendingLinkChallenge.hasPassword && (
+                          <button
+                            type="button"
+                            onClick={() => setLinkProofMethod('password')}
+                            className={`px-3 py-1 rounded-lg font-bold ${linkProofMethod === 'password' ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}
+                          >
+                            Verify Password
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setLinkProofMethod('otp')}
+                          className={`px-3 py-1 rounded-lg font-bold ${linkProofMethod === 'otp' ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}
+                        >
+                          Verify Email OTP
+                        </button>
+                      </div>
+
+                      {linkProofMethod === 'password' ? (
+                        <input
+                          type="password"
+                          required
+                          placeholder="Enter your current account password"
+                          value={linkProofPassword}
+                          onChange={(e) => setLinkProofPassword(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        />
+                      ) : (
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            placeholder="6-digit email code"
+                            value={linkProofOtp}
+                            onChange={(e) => setLinkProofOtp(e.target.value)}
+                            className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSendSettingsLinkOtp}
+                            className="px-3 py-2 bg-slate-100 dark:bg-slate-800 font-bold rounded-xl"
+                          >
+                            Send Code
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="flex gap-2">
+                        <button type="submit" className="px-4 py-2 bg-teal-600 text-white font-bold rounded-xl">
+                          Confirm Link
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingLinkChallenge(null)}
+                          className="px-4 py-2 bg-slate-100 dark:bg-slate-800 font-semibold rounded-xl"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
-          <form onSubmit={handleChangePassword} className="space-y-4 max-w-md text-xs">
+          {/* Password Section: Set a password (Google-only) OR Change password */}
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
             <div>
-              <label className="font-semibold block mb-1">Current Password</label>
-              <input
-                type="password"
-                required
-                value={passwords.currentPassword}
-                onChange={(e) => setPasswords({ ...passwords, currentPassword: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
+              <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center space-x-2">
+                <KeyRound className="w-4 h-4 text-teal-600" />
+                <span>{authMethods.passwordSet ? 'Change Account Password' : 'Set a Password'}</span>
+              </h3>
+              <p className="text-xs text-slate-500">
+                {authMethods.passwordSet
+                  ? 'Ensure your account uses a strong, unique password.'
+                  : 'Your account currently signs in with Google only. Choose a strong password and re-authenticate with Google to enable password login.'}
+              </p>
             </div>
 
-            <div>
-              <label className="font-semibold block mb-1">New Password</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={passwords.newPassword}
-                onChange={(e) => setPasswords({ ...passwords, newPassword: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
+            {authMethods.passwordSet ? (
+              <form onSubmit={handleChangePassword} className="space-y-4 max-w-md text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">Current Password</label>
+                  <input
+                    type="password"
+                    required
+                    value={passwords.currentPassword}
+                    onChange={(e) => setPasswords({ ...passwords, currentPassword: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-semibold block mb-1">New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={passwords.newPassword}
+                    onChange={(e) => setPasswords({ ...passwords, newPassword: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                  <PasswordStrengthMeter password={passwords.newPassword} />
+                </div>
+
+                <div>
+                  <label className="font-semibold block mb-1">Confirm New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={passwords.confirmPassword}
+                    onChange={(e) => setPasswords({ ...passwords, confirmPassword: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={changingPass}
+                  className="py-2.5 px-6 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl shadow-md transition"
+                >
+                  {changingPass ? 'Updating...' : 'Change Password'}
+                </button>
+              </form>
+            ) : (
+              <div className="space-y-4 max-w-md text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">New Password</label>
+                  <input
+                    type="password"
+                    value={setPasswordForm.newPassword}
+                    onChange={(e) => setSetPasswordForm({ ...setPasswordForm, newPassword: e.target.value })}
+                    placeholder="Minimum 8 chars with upper, lower, number & symbol"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                  <PasswordStrengthMeter password={setPasswordForm.newPassword} />
+                </div>
+
+                <div>
+                  <label className="font-semibold block mb-1">Confirm New Password</label>
+                  <input
+                    type="password"
+                    value={setPasswordForm.confirmPassword}
+                    onChange={(e) => setSetPasswordForm({ ...setPasswordForm, confirmPassword: e.target.value })}
+                    placeholder="Re-enter password"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Re-authenticate with Google to save your new password:
+                  </p>
+                  <GoogleSignInButton
+                    onCredential={handleSetPasswordWithGoogleReauth}
+                    onError={(msg) => showToast(msg, 'error')}
+                    showDivider={false}
+                    text="continue_with"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Two-Factor Authentication & Active Sessions */}
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="font-bold text-base text-slate-900 dark:text-white">Two-Factor Authentication (Email 2FA)</h3>
+                <p className="text-xs text-slate-500">
+                  Adds a 6-digit email verification code step on login (applies to password and Google logins).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggle2FA}
+                className={`px-4 py-2 rounded-xl font-bold text-xs transition ${
+                  authMethods.twoFactorEnabled
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {authMethods.twoFactorEnabled ? '2FA Enabled (Disable)' : 'Enable 2FA'}
+              </button>
             </div>
 
-            <div>
-              <label className="font-semibold block mb-1">Confirm New Password</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={passwords.confirmPassword}
-                onChange={(e) => setPasswords({ ...passwords, confirmPassword: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-            </div>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center space-x-2">
+                    <Monitor className="w-4 h-4 text-teal-600" />
+                    <span>Active Sessions ({authMethods.activeSessions.length})</span>
+                  </h4>
+                  <p className="text-xs text-slate-500">Devices currently holding an active rotating refresh session.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRevokeAllSessions}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-bold text-xs flex items-center space-x-1"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Revoke All</span>
+                </button>
+              </div>
 
-            <button
-              type="submit"
-              disabled={changingPass}
-              className="py-2.5 px-6 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl shadow-md transition"
-            >
-              {changingPass ? 'Updating...' : 'Change Password'}
-            </button>
-          </form>
+              {securityLoading ? (
+                <p className="text-xs text-slate-400">Loading sessions...</p>
+              ) : authMethods.activeSessions.length === 0 ? (
+                <p className="text-xs text-slate-400">No active refresh sessions recorded.</p>
+              ) : (
+                <div className="space-y-2">
+                  {authMethods.activeSessions.map((sess) => (
+                    <div
+                      key={sess.id}
+                      className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-800 dark:text-slate-200 truncate flex items-center space-x-2">
+                          <span>{sess.deviceInfo}</span>
+                          {sess.isCurrent && (
+                            <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 text-[10px] font-bold">
+                              Current
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          IP: {sess.ipAddress || 'Unknown'} • Started {new Date(sess.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRevokeSession(sess.id)}
+                        className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-rose-400 hover:text-rose-600 font-semibold text-[11px] shrink-0"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

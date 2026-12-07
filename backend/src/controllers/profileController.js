@@ -1,5 +1,13 @@
 const User = require('../models/User');
 const Doctor = require('../models/Doctor');
+const Donor = require('../models/Donor');
+const RefreshToken = require('../models/RefreshToken');
+const OAuthLinkRequest = require('../models/OAuthLinkRequest');
+const OtpToken = require('../models/OtpToken');
+const { validatePasswordPolicy } = require('../utils/passwordPolicy');
+const { verifyGoogleIdToken } = require('../services/googleAuthService');
+const { revokeAllUserSessions, clearRefreshTokenCookie } = require('../utils/tokenUtils');
+const { logAudit } = require('../middleware/auditMiddleware');
 
 /**
  * Calculate profile completeness score and missing field prompts.
@@ -156,17 +164,25 @@ exports.changePassword = async (req, res, next) => {
   try {
     const { currentPassword, newPassword } = req.body;
 
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (user.passwordSet === false || !user.password) {
+      return res.status(400).json({
+        error: 'Your account uses Google Sign-In and has no password yet. Use "Set a password" after Google re-authentication.',
+        passwordNotSet: true
+      });
+    }
+
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: 'Please provide currentPassword and newPassword' });
     }
 
-    if (newPassword.length < 6) {
-      return res.status(400).json({ error: 'New password must be at least 6 characters' });
-    }
-
-    const user = await User.findById(req.user._id);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const policyCheck = validatePasswordPolicy(newPassword);
+    if (!policyCheck.valid) {
+      return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
     }
 
     const isMatch = await user.comparePassword(currentPassword);
@@ -175,9 +191,90 @@ exports.changePassword = async (req, res, next) => {
     }
 
     user.password = newPassword;
+    user.passwordSet = true;
     await user.save(); // pre-save hook will hash the password
 
+    await logAudit({
+      userId: user._id,
+      userName: user.name,
+      userRole: user.role,
+      action: 'PASSWORD_CHANGED',
+      resourceType: 'User',
+      resourceId: user._id,
+      ipAddress: req.ip
+    });
+
     res.json({ message: 'Password changed successfully' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Delete user account and linked OAuth/session data
+ * @route   DELETE /api/profile/me
+ * @access  Private
+ */
+exports.deleteMyAccount = async (req, res, next) => {
+  try {
+    const { confirmDelete, password, credential } = req.body || {};
+
+    if (confirmDelete !== true && confirmDelete !== 'DELETE') {
+      return res.status(400).json({ error: 'Account deletion must be explicitly confirmed.' });
+    }
+
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    // Require recent proof of ownership (password or Google re-auth)
+    const hasGoogle = user.authProviders?.some((p) => p.provider === 'google');
+    if (credential && hasGoogle) {
+      const googleProfile = await verifyGoogleIdToken(credential, { maxAgeSeconds: 300 });
+      const linked = user.authProviders.find((p) => p.provider === 'google' && p.providerId === googleProfile.sub);
+      if (!linked) {
+        return res.status(403).json({ error: 'Google account mismatch.' });
+      }
+    } else if (user.passwordSet && user.password) {
+      if (!password) {
+        return res.status(400).json({ error: 'Please enter your current password or re-authenticate with Google to delete your account.' });
+      }
+      const isMatch = await user.comparePassword(password);
+      if (!isMatch) {
+        return res.status(401).json({ error: 'Incorrect password. Account deletion cancelled.' });
+      }
+    } else {
+      return res.status(401).json({ error: 'Please re-authenticate with Google to delete your account.' });
+    }
+
+    await revokeAllUserSessions(user._id);
+    await Promise.all([
+      RefreshToken.deleteMany({ userId: user._id }),
+      OAuthLinkRequest.deleteMany({ userId: user._id }),
+      OtpToken.deleteMany({ userId: user._id }),
+      Doctor.deleteMany({ userId: user._id }),
+      Donor.deleteMany({ userId: user._id })
+    ]);
+
+    await logAudit({
+      userId: user._id,
+      userName: user.name,
+      userRole: user.role,
+      action: 'USER_ACCOUNT_DELETED',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: { email: user.email, hadGoogleLinked: hasGoogle },
+      ipAddress: req.ip
+    });
+
+    await User.findByIdAndDelete(user._id);
+    clearRefreshTokenCookie(res);
+
+    res.json({
+      success: true,
+      message: 'Your account and linked Google sign-in data have been permanently deleted.'
+    });
   } catch (error) {
     next(error);
   }

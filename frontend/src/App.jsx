@@ -15,6 +15,9 @@ import RegisterWizardPage from './pages/auth/RegisterWizardPage';
 import VerifyEmailPage from './pages/auth/VerifyEmailPage';
 import AccountStatusPage from './pages/auth/AccountStatusPage';
 import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
+import CompleteProfilePage from './pages/auth/CompleteProfilePage';
+import LinkGoogleAccountPage from './pages/auth/LinkGoogleAccountPage';
+import GoogleCallbackPage from './pages/auth/GoogleCallbackPage';
 import SuperAdminApprovalsPage from './pages/admin/SuperAdminApprovalsPage';
 import DoctorDirectory from './pages/patient/DoctorDirectory';
 import LiveQueueTrackerPage from './pages/patient/LiveQueueTrackerPage';
@@ -49,6 +52,11 @@ export default function App() {
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/account-status" element={<AccountStatusPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/complete-profile" element={<CompleteProfilePage />} />
+          <Route path="/link-google" element={<LinkGoogleAccountPage />} />
+          <Route path="/auth/google/callback" element={<GoogleCallbackPage />} />
+          <Route path="/privacy" element={<LegalPolicyLifeShare />} />
+          <Route path="/terms" element={<LegalPolicyLifeShare />} />
           <Route path="/super-admin/approvals" element={<SuperAdminApprovalsPage />} />
           <Route path="/doctors" element={<DoctorDirectory />} />
           <Route path="/my-queue" element={<LiveQueueTrackerPage />} />

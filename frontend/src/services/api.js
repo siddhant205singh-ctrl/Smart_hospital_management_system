@@ -7,6 +7,7 @@ const baseURL = import.meta.env.VITE_API_URL
 
 const api = axios.create({
   baseURL,
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json'
   }
@@ -51,18 +52,16 @@ api.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    // Do not attempt refresh on auth endpoints (login, register, refresh itself)
+    // Do not attempt refresh on auth endpoints (login, register, google, refresh itself)
     if (
       error.response?.status === 401 && 
       !originalRequest._retry && 
       !originalRequest.url.includes('/auth/login') && 
       !originalRequest.url.includes('/auth/refresh') &&
-      !originalRequest.url.includes('/auth/register')
+      !originalRequest.url.includes('/auth/register') &&
+      !originalRequest.url.includes('/auth/google')
     ) {
       const refreshToken = localStorage.getItem('smartcare_refresh_token');
-      if (!refreshToken) {
-        return Promise.reject(error);
-      }
 
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
@@ -79,7 +78,11 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const { data } = await axios.post(`${baseURL}/auth/refresh`, { refreshToken });
+        const { data } = await axios.post(
+          `${baseURL}/auth/refresh`,
+          refreshToken ? { refreshToken } : {},
+          { withCredentials: true }
+        );
         localStorage.setItem('smartcare_token', data.accessToken);
         if (data.refreshToken) {
           localStorage.setItem('smartcare_refresh_token', data.refreshToken);

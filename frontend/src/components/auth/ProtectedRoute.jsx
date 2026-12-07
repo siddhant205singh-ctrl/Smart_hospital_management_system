@@ -21,6 +21,10 @@ export default function ProtectedRoute({ children, allowedRoles = [] }) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  if (user.profileCompleted === false || user.status === 'pending_profile_completion') {
+    return <Navigate to="/complete-profile" replace />;
+  }
+
   if (allowedRoles.length > 0 && !allowedRoles.includes(user.role)) {
     // If a patient or wrong role tries to open a restricted route, redirect them to their own role dashboard
     return <Navigate to="/dashboard" replace />;

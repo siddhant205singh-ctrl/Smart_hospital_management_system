@@ -201,12 +201,17 @@ module.exports = {
   },
 
   // 7. Password Reset OTP
-  passwordResetOtp: ({ name, otp, expiryMinutes = 10 }) => {
+  passwordResetOtp: ({ name, otp, expiryMinutes = 10, isGoogleOnly = false }) => {
     const content = `
       <h2 style="margin:0 0 12px 0;font-size:20px;color:#0f172a;">Password Reset Request</h2>
       <p style="margin:0 0 16px 0;font-size:14px;color:#334155;">Hello <strong>${name || 'User'}</strong>,</p>
-      <p style="margin:0 0 16px 0;font-size:14px;color:#334155;">A password reset was requested for your HealthMS account. Use the 6-digit code below to verify your identity and choose a new password:</p>
+      <p style="margin:0 0 16px 0;font-size:14px;color:#334155;">A password reset was requested for your HealthMS account. Use the 6-digit code below to verify your identity and ${isGoogleOnly ? 'set a backup password' : 'choose a new password'}:</p>
       
+      ${isGoogleOnly ? `
+      <div style="margin:16px 0;padding:12px 14px;background:#eff6ff;border-radius:10px;border:1px solid #bfdbfe;font-size:12px;color:#1e40af;">
+        <strong>Google Sign-In Account:</strong> Your account currently signs in with Google and has no password set. You can continue signing in with Google directly, or enter the verification code below to set a password.
+      </div>` : ''}
+
       <div class="otp-box" style="border-color:#f59e0b;background:#fffbeb;">
         <div style="font-size:12px;text-transform:uppercase;color:#d97706;font-weight:700;margin-bottom:6px;">Password Reset Code</div>
         <div class="otp-code" style="color:#b45309;">${otp}</div>
@@ -218,6 +223,28 @@ module.exports = {
     return baseEmailLayout({
       title: 'HealthMS Password Reset Verification Code',
       preheader: `Your password reset code is ${otp}. Valid for ${expiryMinutes} minutes.`,
+      content
+    });
+  },
+
+  // 8. Link Google Account OTP
+  linkGoogleOtp: ({ name, otp, expiryMinutes = 10 }) => {
+    const content = `
+      <h2 style="margin:0 0 12px 0;font-size:20px;color:#0f172a;">Confirm Linking Your Google Account</h2>
+      <p style="margin:0 0 16px 0;font-size:14px;color:#334155;">Hello <strong>${name || 'User'}</strong>,</p>
+      <p style="margin:0 0 16px 0;font-size:14px;color:#334155;">Someone attempted to sign in with Google using your email address. To link Google sign-in to your existing SmartCare account, enter the 6-digit confirmation code below:</p>
+      
+      <div class="otp-box">
+        <div style="font-size:12px;text-transform:uppercase;color:#0d9488;font-weight:700;margin-bottom:6px;">Google Link Confirmation Code</div>
+        <div class="otp-code">${otp}</div>
+        <div style="font-size:11px;color:#64748b;margin-top:8px;">Valid for <strong>${expiryMinutes} minutes</strong> • Single use only</div>
+      </div>
+
+      <p style="margin:0;font-size:13px;color:#475569;">If you did not initiate this request, do <strong>not</strong> share this code—your account remains protected.</p>
+    `;
+    return baseEmailLayout({
+      title: 'SmartCare - Confirm Google Account Link',
+      preheader: `Your Google link confirmation code is ${otp}.`,
       content
     });
   },

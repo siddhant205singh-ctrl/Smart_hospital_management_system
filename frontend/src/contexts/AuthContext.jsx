@@ -57,17 +57,65 @@ export const AuthProvider = ({ children }) => {
     return res.data;
   };
 
+  const googleLogin = async (payload) => {
+    const res = await api.post('/auth/google', payload);
+    if (res.data.action === 'logged_in' && res.data.accessToken) {
+      localStorage.setItem('smartcare_token', res.data.accessToken);
+      if (res.data.refreshToken) {
+        localStorage.setItem('smartcare_refresh_token', res.data.refreshToken);
+      }
+      setUser(res.data.user);
+    } else if (res.data.action === 'complete_profile' && res.data.onboardingToken) {
+      sessionStorage.setItem(
+        'smartcare_google_onboarding',
+        JSON.stringify({
+          onboardingToken: res.data.onboardingToken,
+          user: res.data.user
+        })
+      );
+    } else if (res.data.action === 'link_required' && res.data.linkRequestId) {
+      sessionStorage.setItem(
+        'smartcare_google_link',
+        JSON.stringify({
+          linkRequestId: res.data.linkRequestId,
+          email: res.data.email,
+          hasPassword: res.data.hasPassword
+        })
+      );
+    }
+    return res.data;
+  };
+
+  const completeGoogleProfile = async (payload) => {
+    const res = await api.post('/auth/google/complete-profile', payload);
+    if (res.data.accessToken) {
+      localStorage.setItem('smartcare_token', res.data.accessToken);
+    }
+    if (res.data.refreshToken) {
+      localStorage.setItem('smartcare_refresh_token', res.data.refreshToken);
+    }
+    sessionStorage.removeItem('smartcare_google_onboarding');
+    setUser(res.data.user);
+    return res.data;
+  };
+
+  const refreshMe = async () => {
+    const res = await api.get('/auth/me');
+    setUser(res.data.user);
+    return res.data.user;
+  };
+
   const logout = async () => {
     try {
       const refreshToken = localStorage.getItem('smartcare_refresh_token');
-      if (refreshToken) {
-        await api.post('/auth/logout', { refreshToken });
-      }
+      await api.post('/auth/logout', refreshToken ? { refreshToken } : {});
     } catch (e) {
       console.warn('[Logout] Error revoking token:', e.message);
     } finally {
       localStorage.removeItem('smartcare_token');
       localStorage.removeItem('smartcare_refresh_token');
+      sessionStorage.removeItem('smartcare_google_onboarding');
+      sessionStorage.removeItem('smartcare_google_link');
       setUser(null);
     }
   };
@@ -95,6 +143,9 @@ export const AuthProvider = ({ children }) => {
       loading,
       login,
       complete2faLogin,
+      googleLogin,
+      completeGoogleProfile,
+      refreshMe,
       logout,
       updateProfile,
       setAuthTokens,

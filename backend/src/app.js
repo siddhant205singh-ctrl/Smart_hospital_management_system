@@ -3,6 +3,7 @@ const path = require('path');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
+const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 const { errorHandler } = require('./middleware/errorMiddleware');
 
@@ -29,27 +30,39 @@ const consultationRoutes = require('./routes/consultationRoutes');
 const app = express();
 
 // Security and utility middleware
-app.use(helmet({ contentSecurityPolicy: false }));
-// Dynamic CORS configuration supporting local dev and Vercel production domains
-const allowedOrigins = process.env.CLIENT_URL 
-  ? process.env.CLIENT_URL.split(',').map(url => url.trim())
-  : ['http://localhost:5173'];
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' }
+}));
+
+// Strict CORS configuration supporting local dev and configured production domains
+const rawOrigins = process.env.CORS_ALLOWED_ORIGINS || process.env.CLIENT_URL || 'http://localhost:5173';
+const allowedOrigins = rawOrigins
+  .split(',')
+  .map((url) => url.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+if (process.env.NODE_ENV !== 'production') {
+  for (const devOrigin of ['http://localhost:5173', 'http://127.0.0.1:5173']) {
+    if (!allowedOrigins.includes(devOrigin)) allowedOrigins.push(devOrigin);
+  }
+}
 
 app.use(cors({
   origin: (origin, callback) => {
-    // allow requests with no origin (like mobile apps, curl, postman)
     if (!origin) return callback(null, true);
-    if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.includes('*')) {
+    const normalized = origin.replace(/\/$/, '');
+    if (allowedOrigins.includes(normalized) || allowedOrigins.includes('*')) {
       return callback(null, true);
     }
-    // Allow any vercel.app preview or production URL
-    if (origin.endsWith('.vercel.app')) {
+    if (process.env.ALLOW_VERCEL_PREVIEWS !== 'false' && normalized.endsWith('.vercel.app')) {
       return callback(null, true);
     }
-    return callback(null, true); // Fallback allow for seamless deployment
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
   },
   credentials: true
 }));
+app.use(cookieParser());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan('dev'));

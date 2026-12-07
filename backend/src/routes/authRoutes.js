@@ -22,6 +22,17 @@ const {
   getMe,
   updateProfile
 } = require('../controllers/authController');
+const {
+  getGoogleAuthState,
+  googleAuth,
+  completeGoogleProfile,
+  startGoogleLink,
+  confirmGoogleLink,
+  unlinkGoogle,
+  setPassword,
+  getAuthMethods,
+  revokeSession
+} = require('../controllers/googleAuthController');
 const { protect, optionalProtect } = require('../middleware/authMiddleware');
 const { checkLoginLockout } = require('../middleware/lockoutMiddleware');
 const { uploadVerificationFiles } = require('../middleware/verificationUpload');
@@ -57,6 +68,17 @@ router.post('/login/verify-2fa', otpRateLimiter, verify2faLogin);
 router.post('/refresh', refreshToken);
 router.post('/logout', logout);
 router.post('/revoke-all-sessions', protect, revokeAllSessions);
+
+// Google OAuth Sign-In, Onboarding, Linking & Password Management
+router.get('/google/state', loginRateLimiter, getGoogleAuthState);
+router.post('/google', loginRateLimiter, googleAuth);
+router.post('/google/complete-profile', loginRateLimiter, completeGoogleProfile);
+router.post('/google/link/start', optionalProtect, otpRateLimiter, startGoogleLink);
+router.post('/google/link/confirm', optionalProtect, otpRateLimiter, confirmGoogleLink);
+router.delete('/google/unlink', protect, unlinkGoogle);
+router.post('/set-password', protect, otpRateLimiter, setPassword);
+router.get('/methods', protect, getAuthMethods);
+router.delete('/sessions/:sessionId', protect, revokeSession);
 
 // Password Recovery
 router.post('/forgot-password', otpRateLimiter, forgotPassword);

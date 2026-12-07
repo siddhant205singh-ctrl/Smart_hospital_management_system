@@ -10,6 +10,7 @@ const BloodAlert = require('../models/BloodAlert');
 const BloodUnit = require('../models/BloodUnit');
 const Donor = require('../models/Donor');
 const QRCode = require('qrcode');
+const axios = require('axios');
 const { getDoctorRollingAverage } = require('../services/waitEngine');
 const { sendNotification } = require('../services/notificationService');
 const { logAudit } = require('../middleware/auditMiddleware');
@@ -17,7 +18,7 @@ const { scanMedicinePackaging, summarizeMedicalReport } = require('./documentInt
 
 // Haversine distance formula in kilometers
 function getHaversineDistance(lat1, lon1, lat2, lon2) {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return null;
+  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return null;
   const R = 6371; // Earth's radius in km
   const dLat = (lat2 - lat1) * Math.PI / 180;
   const dLon = (lon2 - lon1) * Math.PI / 180;
@@ -27,6 +28,114 @@ function getHaversineDistance(lat1, lon1, lat2, lon2) {
     Math.sin(dLon / 2) * Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return Math.round(R * c * 10) / 10;
+}
+
+// Known city / locality coordinates for fast proximity resolution
+const KNOWN_LOCALITIES = {
+  'sarita vihar': { lat: 28.5355, lng: 77.2910, label: 'Sarita Vihar, New Delhi' },
+  'mathura road': { lat: 28.5355, lng: 77.2910, label: 'Mathura Road, New Delhi' },
+  'jasola': { lat: 28.5396, lng: 77.2896, label: 'Jasola, New Delhi' },
+  'okhla': { lat: 28.5450, lng: 77.2732, label: 'Okhla, New Delhi' },
+  'kalkaji': { lat: 28.5494, lng: 77.2588, label: 'Kalkaji, New Delhi' },
+  'nehru place': { lat: 28.5492, lng: 77.2517, label: 'Nehru Place, New Delhi' },
+  'badarpur': { lat: 28.4932, lng: 77.3031, label: 'Badarpur, New Delhi' },
+  'saket': { lat: 28.5284, lng: 77.2140, label: 'Saket, New Delhi' },
+  'malviya nagar': { lat: 28.5335, lng: 77.2111, label: 'Malviya Nagar, New Delhi' },
+  'hauz khas': { lat: 28.5494, lng: 77.2001, label: 'Hauz Khas, New Delhi' },
+  'mehrauli': { lat: 28.5205, lng: 77.1795, label: 'Mehrauli, New Delhi' },
+  'vasant kunj': { lat: 28.5293, lng: 77.1541, label: 'Vasant Kunj, New Delhi' },
+  'greater kailash': { lat: 28.5482, lng: 77.2385, label: 'Greater Kailash, New Delhi' },
+  'lajpat nagar': { lat: 28.5677, lng: 77.2433, label: 'Lajpat Nagar, New Delhi' },
+  'south delhi': { lat: 28.5320, lng: 77.2450, label: 'South Delhi, New Delhi' },
+  'huda city centre': { lat: 28.4595, lng: 77.0725, label: 'Sector 44, Gurugram' },
+  'sector 44': { lat: 28.4595, lng: 77.0725, label: 'Sector 44, Gurugram' },
+  'cyber city': { lat: 28.4950, lng: 77.0895, label: 'Cyber City, Gurugram' },
+  'gurugram': { lat: 28.4595, lng: 77.0725, label: 'Gurugram, Haryana' },
+  'gurgaon': { lat: 28.4595, lng: 77.0725, label: 'Gurugram, Haryana' },
+  'manesar': { lat: 28.3627, lng: 76.9355, label: 'Manesar, Gurugram' },
+  'faridabad': { lat: 28.4089, lng: 77.3178, label: 'Faridabad, Haryana' },
+  'greater noida': { lat: 28.4744, lng: 77.5040, label: 'Greater Noida, UP' },
+  'noida': { lat: 28.5355, lng: 77.3910, label: 'Noida, UP' },
+  'dwarka': { lat: 28.5823, lng: 77.0500, label: 'Dwarka, New Delhi' },
+  'janakpuri': { lat: 28.6219, lng: 77.0878, label: 'Janakpuri, New Delhi' },
+  'connaught place': { lat: 28.6315, lng: 77.2167, label: 'Connaught Place, New Delhi' },
+  'new delhi': { lat: 28.5600, lng: 77.2200, label: 'New Delhi' },
+  'delhi': { lat: 28.5600, lng: 77.2200, label: 'Delhi' },
+  'ghaziabad': { lat: 28.6692, lng: 77.4538, label: 'Ghaziabad, UP' },
+  'rohini': { lat: 28.7041, lng: 77.1025, label: 'Rohini, New Delhi' },
+  'mayur vihar': { lat: 28.6047, lng: 77.2986, label: 'Mayur Vihar, New Delhi' }
+};
+
+function detectLocationInText(text = '') {
+  const lower = (text || '').toLowerCase();
+  if (!lower) return null;
+
+  // Match longest known locality key first
+  const keys = Object.keys(KNOWN_LOCALITIES).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    const regex = new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (regex.test(lower)) {
+      return KNOWN_LOCALITIES[key].label;
+    }
+  }
+
+  // Also check explicit hospital names or prepositions ("near ...", "in ...", "from ...", "location: ...")
+  const phraseMatch = lower.match(/\b(?:in|near|at|from|around|location(?:\s+is)?|city(?:\s+is)?|area(?:\s+is)?)\s+([a-z0-9\s,-]{3,35})/i);
+  if (phraseMatch && phraseMatch[1]) {
+    const candidate = phraseMatch[1].replace(/[?.!]+$/, '').trim();
+    const stopWords = ['pain', 'fever', 'cough', 'days', 'morning', 'evening', 'night', 'hospital', 'doctor', 'health', 'general'];
+    if (candidate && !stopWords.some(sw => candidate === sw || candidate.startsWith(sw + ' '))) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+async function resolveLocationCoordinates(locationText = '', hospitals = []) {
+  const q = (locationText || '').trim().toLowerCase();
+  if (!q || q === 'all' || q === 'any' || q === 'anywhere') return null;
+
+  // 1. Check longest match in KNOWN_LOCALITIES
+  const keys = Object.keys(KNOWN_LOCALITIES).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    if (q.includes(key)) {
+      return KNOWN_LOCALITIES[key];
+    }
+  }
+
+  // 2. Check against hospital fields in MongoDB
+  for (const h of hospitals) {
+    const hay = `${h.name || ''} ${h.city || ''} ${h.address?.street || ''} ${h.address?.city || ''} ${h.address?.zip || ''}`.toLowerCase();
+    if (hay.includes(q) && h.address?.lat && h.address?.lng) {
+      return {
+        lat: h.address.lat,
+        lng: h.address.lng,
+        label: h.address?.street ? `${h.address.street}, ${h.city || h.address.city}` : h.name
+      };
+    }
+  }
+
+  // 3. Quick Nominatim geocoding fallback for arbitrary cities/addresses (1.5s timeout)
+  try {
+    const resp = await axios.get('https://nominatim.openstreetmap.org/search', {
+      params: { format: 'json', limit: 1, q: locationText },
+      headers: { 'User-Agent': 'HealthMS-Hospital-Concierge/1.0' },
+      timeout: 1500
+    });
+    if (Array.isArray(resp.data) && resp.data.length > 0) {
+      const hit = resp.data[0];
+      return {
+        lat: parseFloat(hit.lat),
+        lng: parseFloat(hit.lon),
+        label: locationText.trim()
+      };
+    }
+  } catch (err) {
+    // Graceful fallback if offline or timed out
+  }
+
+  return null;
 }
 
 // Red-flag emergency symptoms check
@@ -109,13 +218,29 @@ const toolDefinitions = [
     roles: ['patient']
   },
   {
+    name: 'request_user_location',
+    description: 'Requests the user to share their GPS location or enter their city/area FIRST before recommending nearby doctors. Call this whenever location has not been provided yet.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reason: { type: 'STRING', description: 'Brief explanation for requesting location' },
+        suggestedSpecialty: { type: 'STRING', description: 'Suggested medical specialty based on symptoms, if any' }
+      },
+      required: []
+    },
+    roles: ['patient', 'visitor', 'doctor', 'blood_bank_officer', 'hospital_admin', 'admin']
+  },
+  {
     name: 'search_doctors',
-    description: 'Search available hospital doctors by medical specialty, hospital, language, or availability.',
+    description: 'Search available hospital doctors sorted strictly by nearest hospital location, specialty, and availability. ONLY call AFTER user location (city/area or GPS coordinates) is known; otherwise call request_user_location first.',
     parameters: {
       type: 'OBJECT',
       properties: {
         specialty: { type: 'STRING', description: 'e.g. "Cardiology", "Pediatrics", "Dermatology", "General Medicine", "Orthopedics", "Neurology"' },
-        hospital: { type: 'STRING', description: 'Hospital name or city' },
+        location: { type: 'STRING', description: 'User city, area, or locality (e.g. "Gurugram", "Saket", "Sarita Vihar", "Noida")' },
+        lat: { type: 'NUMBER', description: 'User GPS latitude if shared' },
+        lng: { type: 'NUMBER', description: 'User GPS longitude if shared' },
+        hospital: { type: 'STRING', description: 'Specific hospital name or city' },
         language: { type: 'STRING', description: 'Preferred consultation language, e.g. "Hindi", "English"' },
         availability: { type: 'STRING', description: 'e.g. "today", "tomorrow", "this_week"' },
         date: { type: 'STRING', description: 'Target date in YYYY-MM-DD' }
@@ -503,11 +628,48 @@ async function executeTool(name, args = {}, sessionContext = {}) {
     };
   }
 
-  // 5. search_doctors
+  // 4b. request_user_location
+  if (name === 'request_user_location') {
+    return {
+      locationRequired: true,
+      suggestedSpecialty: args.suggestedSpecialty || null,
+      reason: args.reason || 'Please share your location or enter your city/area so I can find the nearest available doctor for you.'
+    };
+  }
+
+  // 5. search_doctors (Location-First & Proximity-Sorted)
   if (name === 'search_doctors') {
+    const rawLocation = (args.location || args.hospital || sessionContext.userLocation?.city || sessionContext.userLocation?.label || '').trim();
+    let searchLat = args.lat != null ? Number(args.lat) : (sessionContext.userLocation?.lat != null ? Number(sessionContext.userLocation.lat) : null);
+    let searchLng = args.lng != null ? Number(args.lng) : (sessionContext.userLocation?.lng != null ? Number(sessionContext.userLocation.lng) : null);
+    const bypassLocation = ['all', 'any', 'anywhere'].includes(rawLocation.toLowerCase());
+
+    if ((searchLat == null || searchLng == null) && !rawLocation && !bypassLocation) {
+      return {
+        locationRequired: true,
+        suggestedSpecialty: args.specialty || null,
+        count: 0,
+        doctors: [],
+        message: 'User location is required first. Please ask the user for their city, area, or GPS location before recommending doctors.'
+      };
+    }
+
     let doctors = [];
+    let resolvedLabel = rawLocation || (searchLat != null ? 'Your GPS Location' : '');
+
     if (mongoose.connection.readyState === 1) {
       try {
+        const hospitals = await Hospital.find({ isActive: true }).select('name city address emergencyContact');
+
+        if ((searchLat == null || searchLng == null || isNaN(searchLat) || isNaN(searchLng)) && rawLocation && !bypassLocation) {
+          const geo = await resolveLocationCoordinates(rawLocation, hospitals);
+          if (geo) {
+            searchLat = geo.lat;
+            searchLng = geo.lng;
+            resolvedLabel = geo.label || rawLocation;
+          }
+        }
+
         let query = {};
         if (args.specialty) {
           query.specialty = new RegExp(args.specialty.trim(), 'i');
@@ -518,33 +680,91 @@ async function executeTool(name, args = {}, sessionContext = {}) {
 
         doctors = await Doctor.find(query)
           .populate('userId', 'name')
-          .populate('hospitalId', 'name city emergencyContact')
-          .limit(3);
+          .populate('hospitalId', 'name city address emergencyContact');
 
         if (doctors.length === 0 && args.specialty) {
           doctors = await Doctor.find({ specialty: /General/i })
             .populate('userId', 'name')
-            .populate('hospitalId', 'name city')
-            .limit(2);
+            .populate('hospitalId', 'name city address emergencyContact');
         }
-      } catch (err) {}
+
+        const locLower = rawLocation.toLowerCase();
+        const statusRank = { available: 0, in_consultation: 1, on_break: 2 };
+
+        const scored = doctors.map(d => {
+          const h = d.hospitalId;
+          const hLat = h?.address?.lat;
+          const hLng = h?.address?.lng;
+          const distKm = (searchLat != null && searchLng != null && !isNaN(searchLat) && !isNaN(searchLng) && hLat != null && hLng != null)
+            ? getHaversineDistance(searchLat, searchLng, hLat, hLng)
+            : null;
+
+          const hospitalHay = `${h?.name || ''} ${h?.city || ''} ${h?.address?.street || ''} ${h?.address?.city || ''}`.toLowerCase();
+          const textMatch = locLower && !bypassLocation && hospitalHay.includes(locLower) ? 1 : 0;
+          const availScore = statusRank[d.liveStatus] ?? 0;
+
+          return {
+            doc: d,
+            distKm,
+            textMatch,
+            availScore
+          };
+        });
+
+        scored.sort((a, b) => {
+          // 1. If GPS / resolved coordinates exist, sort strictly by nearest hospital distance
+          if (a.distKm !== null && b.distKm !== null) {
+            // If both doctors are at the exact same hospital (or <0.2 km difference), prefer available doctors first
+            if (Math.abs(a.distKm - b.distKm) < 0.2) {
+              if (a.availScore !== b.availScore) return a.availScore - b.availScore;
+            }
+            return a.distKm - b.distKm;
+          }
+          if (a.distKm !== null) return -1;
+          if (b.distKm !== null) return 1;
+
+          // 2. Direct text match on hospital name / street / city
+          if (a.textMatch !== b.textMatch) return b.textMatch - a.textMatch;
+
+          // 3. Availability & rating
+          if (a.availScore !== b.availScore) return a.availScore - b.availScore;
+          return (b.doc.rating || 4.8) - (a.doc.rating || 4.8);
+        });
+
+        // Prefer available / in_consultation doctors, top 3 nearest
+        doctors = scored.slice(0, 3);
+      } catch (err) {
+        console.warn('[search_doctors] Error:', err.message);
+      }
     }
 
     return {
       count: doctors.length,
-      doctors: doctors.map(d => ({
-        id: d._id,
-        name: d.userId?.name ? (d.userId.name.startsWith('Dr.') ? d.userId.name : `Dr. ${d.userId.name}`) : 'Specialist',
-        specialty: d.specialty,
-        qualifications: d.qualifications?.map(q => q.degree).join(', ') || 'MBBS',
-        experienceYears: d.experienceYears || 5,
-        hospitalName: d.hospitalId?.name || 'SmartCare Hospital',
-        roomNumber: d.roomNumber || 'OPD-1',
-        consultationFee: d.consultationFee || 500,
-        rating: d.rating || 4.8,
-        languages: d.languages || ['English', 'Hindi'],
-        liveStatus: d.liveStatus || 'available'
-      }))
+      locationUsed: resolvedLabel,
+      doctors: doctors.map(item => {
+        const d = item.doc || item;
+        const h = d.hospitalId;
+        const hCity = h?.city || h?.address?.city || 'New Delhi';
+        const hStreet = h?.address?.street || '';
+        const hAddress = hStreet ? `${hStreet}, ${hCity}` : hCity;
+        return {
+          id: d._id,
+          name: d.userId?.name ? (d.userId.name.startsWith('Dr.') ? d.userId.name : `Dr. ${d.userId.name}`) : 'Specialist',
+          specialty: d.specialty,
+          qualifications: d.qualifications?.map(q => q.degree).join(', ') || 'MBBS',
+          experienceYears: d.experienceYears || 5,
+          hospitalName: h?.name || 'HealthMS Hospital',
+          hospitalCity: hCity,
+          hospitalAddress: hAddress,
+          distanceKm: item.distKm ?? null,
+          distanceLabel: item.distKm != null ? `${item.distKm} km away` : hCity,
+          roomNumber: d.roomNumber || 'OPD-1',
+          consultationFee: d.consultationFee || 500,
+          rating: d.rating || 4.8,
+          languages: d.languages || ['English', 'Hindi'],
+          liveStatus: d.liveStatus || 'available'
+        };
+      })
     };
   }
 
@@ -839,8 +1059,8 @@ async function executeTool(name, args = {}, sessionContext = {}) {
     const lower = rawSymptoms.toLowerCase();
     const condStr = existingConditions.join(' ').toLowerCase();
 
-    // Age-aware routing: pediatric check first
-    if ((patientAge !== null && patientAge <= 14) || lower.includes('baby') || lower.includes('infant') || lower.includes('toddler')) {
+    // Age-aware routing: pediatric check first (unless explicit adult specialty requested)
+    if (lower.includes('pediatr') || lower.includes('child') || lower.includes('baby') || lower.includes('infant') || lower.includes('toddler') || (patientAge !== null && patientAge <= 14)) {
       return {
         isEmergency: false,
         suggestedSpecialty: 'Pediatrics',
@@ -850,7 +1070,7 @@ async function executeTool(name, args = {}, sessionContext = {}) {
     }
 
     // Geriatric or adult check
-    if (lower.includes('chest') || lower.includes('heart') || lower.includes('palpitat') || condStr.includes('hypertension') || condStr.includes('cardiac')) {
+    if (lower.includes('cardiolog') || lower.includes('chest') || lower.includes('heart') || lower.includes('palpitat') || condStr.includes('hypertension') || condStr.includes('cardiac')) {
       return {
         isEmergency: false,
         suggestedSpecialty: 'Cardiology',
@@ -859,7 +1079,7 @@ async function executeTool(name, args = {}, sessionContext = {}) {
       };
     }
 
-    if (lower.includes('joint') || lower.includes('knee') || lower.includes('bone') || lower.includes('back pain') || lower.includes('sprain')) {
+    if (lower.includes('orthoped') || lower.includes('joint') || lower.includes('knee') || lower.includes('bone') || lower.includes('back pain') || lower.includes('sprain')) {
       return {
         isEmergency: false,
         suggestedSpecialty: 'Orthopedics',
@@ -868,7 +1088,7 @@ async function executeTool(name, args = {}, sessionContext = {}) {
       };
     }
 
-    if (lower.includes('skin') || lower.includes('rash') || lower.includes('itch') || lower.includes('acne') || lower.includes('allergy')) {
+    if (lower.includes('dermatol') || lower.includes('skin') || lower.includes('rash') || lower.includes('itch') || lower.includes('acne') || lower.includes('allergy')) {
       return {
         isEmergency: false,
         suggestedSpecialty: 'Dermatology',
@@ -877,7 +1097,7 @@ async function executeTool(name, args = {}, sessionContext = {}) {
       };
     }
 
-    if (lower.includes('headache') || lower.includes('migraine') || lower.includes('dizziness') || lower.includes('numbness')) {
+    if (lower.includes('neurol') || lower.includes('headache') || lower.includes('migraine') || lower.includes('dizziness') || lower.includes('numbness')) {
       return {
         isEmergency: false,
         suggestedSpecialty: 'Neurology',
@@ -886,7 +1106,7 @@ async function executeTool(name, args = {}, sessionContext = {}) {
       };
     }
 
-    if (lower.includes('stomach') || lower.includes('vomit') || lower.includes('acid') || lower.includes('digestion') || lower.includes('abdomen')) {
+    if (lower.includes('gastroenterol') || lower.includes('stomach') || lower.includes('vomit') || lower.includes('acid') || lower.includes('digestion') || lower.includes('abdomen')) {
       return {
         isEmergency: false,
         suggestedSpecialty: 'Gastroenterology',
@@ -1008,5 +1228,8 @@ module.exports = {
   toolDefinitions,
   executeTool,
   checkRedFlags,
-  calculateAge
+  calculateAge,
+  detectLocationInText,
+  resolveLocationCoordinates,
+  KNOWN_LOCALITIES
 };

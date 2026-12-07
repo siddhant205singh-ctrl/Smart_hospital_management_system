@@ -15,7 +15,7 @@ const otpTokenSchema = new mongoose.Schema({
   },
   purpose: { 
     type: String, 
-    enum: ['verify_email', 'forgot_password', 'login_2fa', 'change_email'], 
+    enum: ['verify_email', 'forgot_password', 'login_2fa', 'change_email', 'link_google', 'set_password'], 
     required: true,
     index: true 
   },

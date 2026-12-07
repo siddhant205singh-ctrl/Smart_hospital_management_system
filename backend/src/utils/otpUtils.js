@@ -30,7 +30,8 @@ const generateAndDispatchOtp = async ({
   name = 'Valued User',
   ipAddress = '',
   deviceInfo = '',
-  expiryMinutes = 10
+  expiryMinutes = 10,
+  isGoogleOnly = false
 }) => {
   const normalizedEmail = email.toLowerCase().trim();
 
@@ -103,7 +104,8 @@ const generateAndDispatchOtp = async ({
         purpose,
         expiryMinutes,
         ipAddress,
-        deviceInfo
+        deviceInfo,
+        isGoogleOnly
       }),
       new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Email dispatch timed out after 7s (cloud host may be throttling SMTP ports)')), 7000)

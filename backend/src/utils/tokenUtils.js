@@ -79,7 +79,7 @@ const rotateRefreshToken = async ({ oldPlainToken, deviceInfo = 'Web Browser', i
   }
 
   const user = await User.findById(existingToken.userId);
-  if (!user || user.status !== 'active') {
+  if (!user || user.status !== 'active' || user.profileCompleted === false) {
     throw new Error('User account is not active');
   }
 
@@ -132,11 +132,73 @@ const revokeAllUserSessions = async (userId) => {
   );
 };
 
+const getRefreshCookieOptions = () => {
+  const isProd = process.env.NODE_ENV === 'production';
+  const secure = process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProd;
+  const sameSite = process.env.COOKIE_SAMESITE || (isProd ? 'none' : 'lax');
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000
+  };
+};
+
+const setRefreshTokenCookie = (res, plainRefreshToken) => {
+  if (!res || !plainRefreshToken) return;
+  res.cookie('refreshToken', plainRefreshToken, getRefreshCookieOptions());
+};
+
+const clearRefreshTokenCookie = (res) => {
+  if (!res) return;
+  const opts = getRefreshCookieOptions();
+  res.clearCookie('refreshToken', {
+    httpOnly: opts.httpOnly,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: opts.path
+  });
+};
+
+const getUserActiveSessions = async (userId, currentRefreshToken = null) => {
+  const currentHash = currentRefreshToken ? hashToken(currentRefreshToken) : null;
+  const sessions = await RefreshToken.find({
+    userId,
+    isRevoked: false,
+    expiresAt: { $gt: new Date() }
+  })
+    .select('_id deviceInfo ipAddress createdAt expiresAt hashedToken')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  return sessions.map((s) => ({
+    id: s._id,
+    deviceInfo: s.deviceInfo || 'Web Browser',
+    ipAddress: s.ipAddress || '',
+    createdAt: s.createdAt,
+    expiresAt: s.expiresAt,
+    isCurrent: Boolean(currentHash && s.hashedToken === currentHash)
+  }));
+};
+
+const revokeUserSessionById = async (userId, sessionId) => {
+  return RefreshToken.findOneAndUpdate(
+    { _id: sessionId, userId, isRevoked: false },
+    { $set: { isRevoked: true } },
+    { new: true }
+  );
+};
+
 module.exports = {
   generateAccessToken,
   createAndStoreRefreshToken,
   rotateRefreshToken,
   revokeRefreshToken,
   revokeAllUserSessions,
-  hashToken
+  hashToken,
+  setRefreshTokenCookie,
+  clearRefreshTokenCookie,
+  getUserActiveSessions,
+  revokeUserSessionById
 };

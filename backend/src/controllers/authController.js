@@ -10,42 +10,175 @@ const {
   createAndStoreRefreshToken, 
   rotateRefreshToken, 
   revokeRefreshToken, 
-  revokeAllUserSessions 
+  revokeAllUserSessions,
+  setRefreshTokenCookie,
+  clearRefreshTokenCookie
 } = require('../utils/tokenUtils');
 const { generateAndDispatchOtp, verifyOtpCode } = require('../utils/otpUtils');
 const { validatePasswordPolicy } = require('../utils/passwordPolicy');
 const { recordFailedLogin, clearFailedLogin: resetFailedLogins } = require('../middleware/lockoutMiddleware');
 const { logAudit } = require('../middleware/auditMiddleware');
 const { sendWelcomeEmail, sendApplicationSubmittedEmail } = require('../services/emailService');
+const { verifyGooglePrefillToken } = require('../services/googleAuthService');
+const { buildUserPayload } = require('../utils/userPayload');
 
 // Free/public email domain list for organization check
 const FREE_EMAIL_DOMAINS = ['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'icloud.com', 'mail.com'];
 
 /**
- * Helper to build clean user response payload
+ * Helper to validate optional Google prefill token for professional registration.
  */
-const buildUserPayload = async (user) => {
-  const donorProfile = await Donor.findOne({ userId: user._id });
-  return {
-    id: user._id,
-    name: user.name,
+const resolveGooglePrefill = (googlePrefillToken, expectedRole) => {
+  if (!googlePrefillToken) return null;
+  const decoded = verifyGooglePrefillToken(googlePrefillToken);
+  if (decoded.role !== expectedRole) {
+    const err = new Error('Google verification token role mismatch. Please verify with Google again.');
+    err.statusCode = 400;
+    throw err;
+  }
+  return decoded;
+};
+
+const upsertProfessionalApplicant = async ({
+  googlePrefill,
+  name,
+  email,
+  phone,
+  password,
+  role,
+  hospitalId
+}) => {
+  const effectiveName = (googlePrefill ? googlePrefill.name : name).trim();
+  const normalizedEmail = (googlePrefill ? googlePrefill.email : email).toLowerCase().trim();
+  const hasPassword = Boolean(password);
+
+  if (googlePrefill) {
+    const subOwner = await User.findOne({
+      'authProviders.provider': 'google',
+      'authProviders.providerId': googlePrefill.sub
+    });
+    if (subOwner) {
+      const err = new Error('An account linked to this Google profile already exists. Please sign in instead.');
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
+  let user = await User.findOne({ email: normalizedEmail });
+  if (user && ['active', 'pending_approval', 'suspended'].includes(user.status)) {
+    const err = new Error(
+      user.status === 'pending_approval'
+        ? 'An application with this email address is already under administrative review.'
+        : 'An account with this email address already exists.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const initialStatus = googlePrefill ? 'pending_approval' : 'pending_email_verification';
+  const authProviders = googlePrefill
+    ? [{
+        provider: 'google',
+        providerId: googlePrefill.sub,
+        email: normalizedEmail,
+        picture: googlePrefill.picture || '',
+        linkedAt: new Date()
+      }]
+    : [];
+
+  if (user && user.status === 'pending_email_verification') {
+    user.name = effectiveName;
+    user.phone = phone.trim();
+    if (hasPassword) {
+      user.password = password;
+      user.passwordSet = true;
+    } else if (googlePrefill) {
+      user.password = undefined;
+      user.passwordSet = false;
+    }
+    user.role = role;
+    user.status = initialStatus;
+    user.hospitalId = hospitalId;
+    if (googlePrefill) {
+      user.authProvider = 'google';
+      user.authProviders = authProviders;
+      user.emailVerifiedAt = new Date();
+      user.emailVerificationSource = 'google';
+      if (!user.avatar && googlePrefill.picture) user.avatar = googlePrefill.picture;
+    }
+    await user.save();
+  } else {
+    user = await User.create({
+      name: effectiveName,
+      email: normalizedEmail,
+      phone: phone.trim(),
+      ...(hasPassword ? { password, passwordSet: true } : { passwordSet: false }),
+      role,
+      status: initialStatus,
+      hospitalId,
+      ...(googlePrefill ? {
+        authProvider: 'google',
+        authProviders,
+        emailVerifiedAt: new Date(),
+        emailVerificationSource: 'google',
+        avatar: googlePrefill.picture || ''
+      } : {})
+    });
+  }
+
+  return { user, normalizedEmail, effectiveName };
+};
+
+const finalizeProfessionalRegistration = async ({ user, role, req, extraResponse = {} }) => {
+  if (user.emailVerificationSource === 'google') {
+    try {
+      await sendApplicationSubmittedEmail({
+        to: user.email,
+        name: user.name,
+        role: user.role
+      });
+    } catch (mailErr) {
+      console.warn('[AuthController] Application submitted email warning:', mailErr.message);
+    }
+
+    await logAudit({
+      userId: user._id,
+      userName: user.name,
+      userRole: user.role,
+      action: 'GOOGLE_PROFESSIONAL_SIGNUP_PENDING_APPROVAL',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: { email: user.email, role: user.role },
+      ipAddress: req.ip
+    });
+
+    return {
+      success: true,
+      status: 'pending_approval',
+      googleVerified: true,
+      message: `${role === 'hospital_admin' ? 'Hospital Admin' : role === 'blood_bank_officer' ? 'Blood Bank Officer' : 'Doctor'} application submitted via Google! Your credentials are now queued for administrative approval.`,
+      email: user.email,
+      role: user.role,
+      ...extraResponse
+    };
+  }
+
+  const otpResult = await generateAndDispatchOtp({
     email: user.email,
-    phone: user.phone,
+    userId: user._id,
+    purpose: 'verify_email',
+    name: user.name,
+    ipAddress: req.ip
+  });
+
+  return {
+    success: true,
+    status: 'pending_email_verification',
+    message: `${role === 'hospital_admin' ? 'Hospital Admin' : role === 'blood_bank_officer' ? 'Blood Bank Officer' : 'Doctor'} application registered. A verification code has been dispatched to your email.`,
+    email: user.email,
     role: user.role,
-    status: user.status,
-    hospitalId: user.hospitalId,
-    avatar: user.avatar,
-    preferredLanguage: user.preferredLanguage,
-    accessibility: user.accessibility,
-    familyMembers: user.familyMembers,
-    twoFactorEnabled: user.twoFactorEnabled,
-    donorProfile: donorProfile ? {
-      id: donorProfile._id,
-      bloodGroup: donorProfile.bloodGroup,
-      totalDonations: donorProfile.totalDonations,
-      status: donorProfile.status,
-      nextEligibleDate: donorProfile.nextEligibleDate
-    } : null
+    devOtpCode: otpResult.devOtpCode,
+    ...extraResponse
   };
 };
 
@@ -164,22 +297,38 @@ exports.registerDoctor = async (req, res, next) => {
       experienceYears,
       hospitalId,
       password,
-      confirmPassword
+      confirmPassword,
+      googlePrefillToken
     } = req.body;
 
-    if (!name || !email || !phone || !password || !medicalCouncilRegNumber || !specialization || !hospitalId) {
+    let googlePrefill = null;
+    try {
+      googlePrefill = resolveGooglePrefill(googlePrefillToken, 'doctor');
+    } catch (prefillErr) {
+      return res.status(prefillErr.statusCode || 400).json({ error: prefillErr.message });
+    }
+
+    const effectiveName = googlePrefill ? googlePrefill.name : name;
+    const effectiveEmail = googlePrefill ? googlePrefill.email : email;
+
+    if (!effectiveName || !effectiveEmail || !phone || !medicalCouncilRegNumber || !specialization || !hospitalId) {
       return res.status(400).json({
-        error: 'Please provide all required fields: name, email, phone, medical council registration number, specialization, hospital affiliation, and password.'
+        error: 'Please provide all required fields: name, email, phone, medical council registration number, specialization, and hospital affiliation.'
       });
     }
 
-    if (password !== confirmPassword) {
-      return res.status(400).json({ error: 'Passwords do not match.' });
+    if (!googlePrefill && !password) {
+      return res.status(400).json({ error: 'Password is required unless registering with Google.' });
     }
 
-    const policyCheck = validatePasswordPolicy(password);
-    if (!policyCheck.valid) {
-      return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
+    if (password) {
+      if (password !== confirmPassword) {
+        return res.status(400).json({ error: 'Passwords do not match.' });
+      }
+      const policyCheck = validatePasswordPolicy(password);
+      if (!policyCheck.valid) {
+        return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
+      }
     }
 
     // Verify uniqueness of medical council registration
@@ -200,30 +349,19 @@ exports.registerDoctor = async (req, res, next) => {
       });
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
-    let user = await User.findOne({ email: normalizedEmail });
-
-    if (user && user.status === 'active') {
-      return res.status(400).json({ error: 'An active account with this email address already exists.' });
-    }
-
-    if (user && user.status === 'pending_email_verification') {
-      user.name = name.trim();
-      user.phone = phone.trim();
-      user.password = password;
-      user.role = 'doctor';
-      user.hospitalId = hospitalId;
-      await user.save();
-    } else {
-      user = await User.create({
-        name: name.trim(),
-        email: normalizedEmail,
-        phone: phone.trim(),
+    let user;
+    try {
+      ({ user } = await upsertProfessionalApplicant({
+        googlePrefill,
+        name: effectiveName,
+        email: effectiveEmail,
+        phone,
         password,
         role: 'doctor',
-        status: 'pending_email_verification',
         hospitalId
-      });
+      }));
+    } catch (userErr) {
+      return res.status(userErr.statusCode || 400).json({ error: userErr.message });
     }
 
     // Create VerificationDocument entries
@@ -294,22 +432,8 @@ exports.registerDoctor = async (req, res, next) => {
       { upsert: true, new: true }
     );
 
-    // Send email verification OTP
-    const otpResult = await generateAndDispatchOtp({
-      email: normalizedEmail,
-      userId: user._id,
-      purpose: 'verify_email',
-      name: user.name,
-      ipAddress: req.ip
-    });
-
-    res.status(201).json({
-      success: true,
-      message: 'Doctor application registered. A verification code has been dispatched to your email.',
-      email: normalizedEmail,
-      role: 'doctor',
-      devOtpCode: otpResult.devOtpCode
-    });
+    const payload = await finalizeProfessionalRegistration({ user, role: 'doctor', req });
+    res.status(201).json(payload);
   } catch (error) {
     next(error);
   }
@@ -335,25 +459,41 @@ exports.registerHospitalAdmin = async (req, res, next) => {
       bedsCount,
       hasEmergencyDept,
       password,
-      confirmPassword
+      confirmPassword,
+      googlePrefillToken
     } = req.body;
 
-    if (!name || !email || !phone || !hospitalName || !licenseNumber || !password) {
+    let googlePrefill = null;
+    try {
+      googlePrefill = resolveGooglePrefill(googlePrefillToken, 'hospital_admin');
+    } catch (prefillErr) {
+      return res.status(prefillErr.statusCode || 400).json({ error: prefillErr.message });
+    }
+
+    const effectiveName = googlePrefill ? googlePrefill.name : name;
+    const effectiveEmail = googlePrefill ? googlePrefill.email : email;
+
+    if (!effectiveName || !effectiveEmail || !phone || !hospitalName || !licenseNumber) {
       return res.status(400).json({
-        error: 'Please provide all required fields: name, official email, phone, hospital name, license number, and password.'
+        error: 'Please provide all required fields: name, official email, phone, hospital name, and license number.'
       });
     }
 
-    if (password !== confirmPassword) {
-      return res.status(400).json({ error: 'Passwords do not match.' });
+    if (!googlePrefill && !password) {
+      return res.status(400).json({ error: 'Password is required unless registering with Google.' });
     }
 
-    const policyCheck = validatePasswordPolicy(password);
-    if (!policyCheck.valid) {
-      return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
+    if (password) {
+      if (password !== confirmPassword) {
+        return res.status(400).json({ error: 'Passwords do not match.' });
+      }
+      const policyCheck = validatePasswordPolicy(password);
+      if (!policyCheck.valid) {
+        return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
+      }
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
+    const normalizedEmail = effectiveEmail.toLowerCase().trim();
     const domain = normalizedEmail.split('@')[1];
     const isFreeProvider = FREE_EMAIL_DOMAINS.includes(domain);
 
@@ -364,9 +504,13 @@ exports.registerHospitalAdmin = async (req, res, next) => {
       });
     }
 
-    let user = await User.findOne({ email: normalizedEmail });
-    if (user && user.status === 'active') {
-      return res.status(400).json({ error: 'An active account with this email address already exists.' });
+    const existingUserCheck = await User.findOne({ email: normalizedEmail });
+    if (existingUserCheck && ['active', 'pending_approval', 'suspended'].includes(existingUserCheck.status)) {
+      return res.status(400).json({
+        error: existingUserCheck.status === 'pending_approval'
+          ? 'An application with this email address is already under administrative review.'
+          : 'An account with this email address already exists.'
+      });
     }
 
     // Create pending Hospital record
@@ -388,23 +532,20 @@ exports.registerHospitalAdmin = async (req, res, next) => {
       isVerified: false
     });
 
-    if (user && user.status === 'pending_email_verification') {
-      user.name = name.trim();
-      user.phone = phone.trim();
-      user.password = password;
-      user.role = 'hospital_admin';
-      user.hospitalId = hospital._id;
-      await user.save();
-    } else {
-      user = await User.create({
-        name: name.trim(),
+    let user;
+    try {
+      ({ user } = await upsertProfessionalApplicant({
+        googlePrefill,
+        name: effectiveName,
         email: normalizedEmail,
-        phone: phone.trim(),
+        phone,
         password,
         role: 'hospital_admin',
-        status: 'pending_email_verification',
         hospitalId: hospital._id
-      });
+      }));
+    } catch (userErr) {
+      await Hospital.findByIdAndDelete(hospital._id);
+      return res.status(userErr.statusCode || 400).json({ error: userErr.message });
     }
 
     hospital.adminUserIds = [user._id];
@@ -450,23 +591,16 @@ exports.registerHospitalAdmin = async (req, res, next) => {
     user.currentApprovalRequestId = approvalRequest._id;
     await user.save();
 
-    // Dispatch verification OTP
-    const otpResult = await generateAndDispatchOtp({
-      email: normalizedEmail,
-      userId: user._id,
-      purpose: 'verify_email',
-      name: user.name,
-      ipAddress: req.ip
+    const payload = await finalizeProfessionalRegistration({
+      user,
+      role: 'hospital_admin',
+      req,
+      extraResponse: {
+        isFreeProviderWarning: isFreeProvider ? 'Notice: You used a public email domain. Official hospital institutional emails are preferred for faster verification.' : null
+      }
     });
 
-    res.status(201).json({
-      success: true,
-      message: 'Hospital Admin application registered. A verification code has been dispatched to your work email.',
-      email: normalizedEmail,
-      role: 'hospital_admin',
-      isFreeProviderWarning: isFreeProvider ? 'Notice: You used a public email domain. Official hospital institutional emails are preferred for faster verification.' : null,
-      devOtpCode: otpResult.devOtpCode
-    });
+    res.status(201).json(payload);
   } catch (error) {
     next(error);
   }
@@ -487,22 +621,38 @@ exports.registerBloodBankOfficer = async (req, res, next) => {
       hospitalId,
       qualification,
       password,
-      confirmPassword
+      confirmPassword,
+      googlePrefillToken
     } = req.body;
 
-    if (!name || !email || !phone || !bloodBankLicenseNumber || !hospitalId || !password) {
+    let googlePrefill = null;
+    try {
+      googlePrefill = resolveGooglePrefill(googlePrefillToken, 'blood_bank_officer');
+    } catch (prefillErr) {
+      return res.status(prefillErr.statusCode || 400).json({ error: prefillErr.message });
+    }
+
+    const effectiveName = googlePrefill ? googlePrefill.name : name;
+    const effectiveEmail = googlePrefill ? googlePrefill.email : email;
+
+    if (!effectiveName || !effectiveEmail || !phone || !bloodBankLicenseNumber || !hospitalId) {
       return res.status(400).json({
-        error: 'Please provide all required fields: name, email, phone, blood bank license number, hospital affiliation, and password.'
+        error: 'Please provide all required fields: name, email, phone, blood bank license number, and hospital affiliation.'
       });
     }
 
-    if (password !== confirmPassword) {
-      return res.status(400).json({ error: 'Passwords do not match.' });
+    if (!googlePrefill && !password) {
+      return res.status(400).json({ error: 'Password is required unless registering with Google.' });
     }
 
-    const policyCheck = validatePasswordPolicy(password);
-    if (!policyCheck.valid) {
-      return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
+    if (password) {
+      if (password !== confirmPassword) {
+        return res.status(400).json({ error: 'Passwords do not match.' });
+      }
+      const policyCheck = validatePasswordPolicy(password);
+      if (!policyCheck.valid) {
+        return res.status(400).json({ error: policyCheck.errors[0], allErrors: policyCheck.errors });
+      }
     }
 
     const files = req.files || {};
@@ -512,30 +662,19 @@ exports.registerBloodBankOfficer = async (req, res, next) => {
       });
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
-    let user = await User.findOne({ email: normalizedEmail });
-
-    if (user && user.status === 'active') {
-      return res.status(400).json({ error: 'An active account with this email address already exists.' });
-    }
-
-    if (user && user.status === 'pending_email_verification') {
-      user.name = name.trim();
-      user.phone = phone.trim();
-      user.password = password;
-      user.role = 'blood_bank_officer';
-      user.hospitalId = hospitalId;
-      await user.save();
-    } else {
-      user = await User.create({
-        name: name.trim(),
-        email: normalizedEmail,
-        phone: phone.trim(),
+    let user;
+    try {
+      ({ user } = await upsertProfessionalApplicant({
+        googlePrefill,
+        name: effectiveName,
+        email: effectiveEmail,
+        phone,
         password,
         role: 'blood_bank_officer',
-        status: 'pending_email_verification',
         hospitalId
-      });
+      }));
+    } catch (userErr) {
+      return res.status(userErr.statusCode || 400).json({ error: userErr.message });
     }
 
     // Save documents
@@ -575,22 +714,8 @@ exports.registerBloodBankOfficer = async (req, res, next) => {
     user.currentApprovalRequestId = approvalRequest._id;
     await user.save();
 
-    // Dispatch verification OTP
-    const otpResult = await generateAndDispatchOtp({
-      email: normalizedEmail,
-      userId: user._id,
-      purpose: 'verify_email',
-      name: user.name,
-      ipAddress: req.ip
-    });
-
-    res.status(201).json({
-      success: true,
-      message: 'Blood Bank Officer application registered. A verification code has been dispatched to your email.',
-      email: normalizedEmail,
-      role: 'blood_bank_officer',
-      devOtpCode: otpResult.devOtpCode
-    });
+    const payload = await finalizeProfessionalRegistration({ user, role: 'blood_bank_officer', req });
+    res.status(201).json(payload);
   } catch (error) {
     next(error);
   }
@@ -635,6 +760,7 @@ exports.verifyEmail = async (req, res, next) => {
           deviceInfo: req.headers['user-agent'] || 'Web Browser',
           ipAddress: req.ip
         });
+        setRefreshTokenCookie(res, refreshToken);
         const userPayload = await buildUserPayload(user);
         return res.json({
           success: true,
@@ -690,6 +816,7 @@ exports.verifyEmail = async (req, res, next) => {
         deviceInfo: req.headers['user-agent'] || 'Web Browser',
         ipAddress: req.ip
       });
+      setRefreshTokenCookie(res, refreshToken);
 
       // Send Welcome Email (safely guarded)
       try {
@@ -886,6 +1013,13 @@ exports.login = async (req, res, next) => {
       });
     }
 
+    if (user.passwordSet === false || !user.password) {
+      return res.status(400).json({
+        error: 'This account uses Google Sign-In and does not have a password set yet. Please click "Continue with Google" or use "Forgot Password" to set one.',
+        googleOnly: true
+      });
+    }
+
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
       const lockoutStatus = await recordFailedLogin(normalizedEmail, ipAddress);
@@ -977,6 +1111,7 @@ exports.login = async (req, res, next) => {
       deviceInfo: req.headers['user-agent'] || 'Web Browser',
       ipAddress
     });
+    setRefreshTokenCookie(res, refreshToken);
 
     await logAudit({
       userId: user._id,
@@ -1042,6 +1177,7 @@ exports.verify2faLogin = async (req, res, next) => {
       deviceInfo: req.headers['user-agent'] || 'Web Browser',
       ipAddress
     });
+    setRefreshTokenCookie(res, refreshToken);
 
     const userPayload = await buildUserPayload(user);
 
@@ -1062,10 +1198,10 @@ exports.verify2faLogin = async (req, res, next) => {
  */
 exports.refreshToken = async (req, res, next) => {
   try {
-    let token = req.body.refreshToken;
+    let token = req.cookies?.refreshToken || req.body?.refreshToken;
     if (!token && req.headers.cookie) {
       const match = req.headers.cookie.match(/refreshToken=([^;]+)/);
-      if (match) token = match[1];
+      if (match) token = decodeURIComponent(match[1]);
     }
 
     if (!token) {
@@ -1078,6 +1214,7 @@ exports.refreshToken = async (req, res, next) => {
       ipAddress: req.ip
     });
 
+    setRefreshTokenCookie(res, result.refreshToken);
     const userPayload = await buildUserPayload(result.user);
 
     res.json({
@@ -1087,6 +1224,7 @@ exports.refreshToken = async (req, res, next) => {
       user: userPayload
     });
   } catch (error) {
+    clearRefreshTokenCookie(res);
     return res.status(401).json({ error: error.message || 'Token refresh failed' });
   }
 };
@@ -1097,15 +1235,17 @@ exports.refreshToken = async (req, res, next) => {
  */
 exports.logout = async (req, res, next) => {
   try {
-    let token = req.body.refreshToken;
+    let token = req.cookies?.refreshToken || req.body?.refreshToken;
     if (!token && req.headers.cookie) {
       const match = req.headers.cookie.match(/refreshToken=([^;]+)/);
-      if (match) token = match[1];
+      if (match) token = decodeURIComponent(match[1]);
     }
 
     if (token) {
       await revokeRefreshToken(token);
     }
+
+    clearRefreshTokenCookie(res);
 
     res.json({
       success: true,
@@ -1163,7 +1303,8 @@ exports.forgotPassword = async (req, res, next) => {
       userId: user._id,
       purpose: 'forgot_password',
       name: user.name,
-      ipAddress: req.ip
+      ipAddress: req.ip,
+      isGoogleOnly: Boolean(user.passwordSet === false || !user.password)
     });
 
     if (!otpResult.success && otpResult.cooldown) {
@@ -1222,6 +1363,7 @@ exports.resetPassword = async (req, res, next) => {
     }
 
     user.password = newPassword; // Hashed by pre-save
+    user.passwordSet = true;
     await user.save();
 
     // Revoke all existing sessions for security

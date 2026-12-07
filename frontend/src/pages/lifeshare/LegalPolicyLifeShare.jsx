@@ -52,6 +52,20 @@ export default function LegalPolicyLifeShare() {
           </p>
         </div>
 
+        {/* Google Sign-In Privacy Disclosure */}
+        <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+            <ShieldCheck className="w-4 h-4 text-teal-600" />
+            <span>4. Google Sign-In & Identity Privacy Disclosure</span>
+          </h2>
+          <p>
+            When you choose <strong>Continue with Google</strong>, SmartCare requests only the minimal OpenID scopes (<code>openid</code>, <code>email</code>, and <code>profile</code>). We verify your Google ID token server-side and store only your unique Google account identifier (<code>sub</code>), verified email address, display name, profile photo URL, and sign-in timestamps. We never request access to your Gmail, Drive, Contacts, or Calendar, and we never store Google access or refresh tokens.
+          </p>
+          <p>
+            You may unlink Google sign-in (once another login method such as a password is set) or permanently delete your SmartCare account and all linked OAuth data at any time from <strong>My Profile &rarr; Security / Privacy</strong>.
+          </p>
+        </div>
+
         {/* Regulatory note */}
         <div className="p-4 bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 space-y-1">
           <div className="flex items-center space-x-1.5 font-bold">

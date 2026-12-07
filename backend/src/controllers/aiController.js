@@ -81,7 +81,7 @@ async function resolveSession(sessionId, user, visitorId) {
 // @desc    Standard JSON turn with agent loop, multi-turn history & tool execution
 exports.chatWithAssistant = async (req, res, next) => {
   try {
-    const { message, sessionId, visitorId, currentSymptoms, language = 'en', attachment } = req.body;
+    const { message, sessionId, visitorId, currentSymptoms, language = 'en', attachment, userLocation = null } = req.body;
     const user = req.user || null;
     const role = user?.role || 'visitor';
 
@@ -108,10 +108,11 @@ exports.chatWithAssistant = async (req, res, next) => {
       }
     }
 
-    // 2. Fetch past conversation turns for this session
-    const pastMessages = await ChatMessage.find({ sessionId: session._id })
-      .sort({ createdAt: 1 })
+    // 2. Fetch most recent past conversation turns for this session
+    const pastMessagesDesc = await ChatMessage.find({ sessionId: session._id })
+      .sort({ createdAt: -1 })
       .limit(10);
+    const pastMessages = pastMessagesDesc.reverse();
 
     // 3. Save User Message
     const userMessageDoc = await ChatMessage.create({
@@ -138,7 +139,8 @@ exports.chatWithAssistant = async (req, res, next) => {
       user,
       role,
       ipAddress: req.ip || req.headers['x-forwarded-for'] || '127.0.0.1',
-      attachment: resolvedAttachment
+      attachment: resolvedAttachment,
+      userLocation: userLocation && (userLocation.lat != null || userLocation.city || userLocation.label) ? userLocation : null
     };
 
     const agentResult = await runAgentTurn({
@@ -182,7 +184,7 @@ exports.chatWithAssistant = async (req, res, next) => {
 // @desc    Server-Sent Events (SSE) streaming assistant turn with live token stream
 exports.chatWithAssistantStream = async (req, res, next) => {
   try {
-    const { message, sessionId, visitorId, currentSymptoms, language = 'en', attachment } = req.body;
+    const { message, sessionId, visitorId, currentSymptoms, language = 'en', attachment, userLocation = null } = req.body;
     const user = req.user || null;
     const role = user?.role || 'visitor';
 
@@ -220,10 +222,11 @@ exports.chatWithAssistantStream = async (req, res, next) => {
       }
     }
 
-    // 2. Fetch past conversation turns
-    const pastMessages = await ChatMessage.find({ sessionId: session._id })
-      .sort({ createdAt: 1 })
+    // 2. Fetch most recent past conversation turns
+    const pastMessagesDesc = await ChatMessage.find({ sessionId: session._id })
+      .sort({ createdAt: -1 })
       .limit(10);
+    const pastMessages = pastMessagesDesc.reverse();
 
     // 3. Save User Message
     await ChatMessage.create({
@@ -249,7 +252,8 @@ exports.chatWithAssistantStream = async (req, res, next) => {
       user,
       role,
       ipAddress: req.ip || req.headers['x-forwarded-for'] || '127.0.0.1',
-      attachment: resolvedAttachment
+      attachment: resolvedAttachment,
+      userLocation: userLocation && (userLocation.lat != null || userLocation.city || userLocation.label) ? userLocation : null
     };
 
     sendEvent('status', { message: 'Analyzing healthcare query...' });
