@@ -10,7 +10,6 @@ import {
   Mail, 
   ArrowRight, 
   ShieldCheck, 
-  Sparkles, 
   Clock, 
   XCircle, 
   AlertTriangle,
@@ -19,7 +18,7 @@ import {
 } from 'lucide-react';
 
 export default function LoginPage() {
-  const { login, complete2faLogin, googleLogin, quickSwitchDemoRole } = useAuth();
+  const { login, complete2faLogin, googleLogin } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -193,32 +192,6 @@ export default function LoginPage() {
     }
   };
 
-  const handleQuickLogin = async (demoEmail) => {
-    setError('');
-    setStatusAlert(null);
-    setLoading(true);
-    try {
-      const data = await quickSwitchDemoRole(demoEmail);
-      routeByRole(data.user.role);
-    } catch (err) {
-      const resp = err.response?.data;
-      if (resp?.status) {
-        setStatusAlert({
-          status: resp.status,
-          message: resp.error || resp.message,
-          email: demoEmail,
-          role: resp.role,
-          rejectionReason: resp.rejectionReason,
-          canResubmit: resp.canResubmit
-        });
-      } else {
-        setError('Quick login failed: ' + (resp?.error || err.message));
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <div className="min-h-[85vh] flex items-center justify-center py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
       <div className="max-w-md w-full space-y-6 sm:space-y-8 bg-white dark:bg-slate-900 p-6 sm:p-8 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800">
@@ -234,77 +207,6 @@ export default function LoginPage() {
           <p className="mt-1 text-xs text-slate-500">
             {t('auth.signInSubtitle') || 'Access healthcare portal with verified credentials'}
           </p>
-        </div>
-
-        {/* Quick Demo Switcher Box */}
-        <div className="p-4 bg-teal-50/70 dark:bg-teal-950/40 rounded-2xl border border-teal-200 dark:border-teal-800 text-xs">
-          <span className="font-bold text-teal-900 dark:text-teal-200 block mb-2 flex items-center justify-between">
-            <span className="flex items-center space-x-1">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>One-Click Role Demonstration Login:</span>
-            </span>
-          </span>
-
-          <div className="grid grid-cols-2 gap-1.5 mb-2">
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('patient@smartcare.hospital')}
-              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-teal-100 text-slate-700 dark:text-slate-200 font-semibold text-[11px] shadow-sm transition border border-teal-200 dark:border-teal-700 text-left"
-            >
-              👤 Patient (Active)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('doctor1@smartcare.hospital')}
-              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-teal-100 text-slate-700 dark:text-slate-200 font-semibold text-[11px] shadow-sm transition border border-teal-200 dark:border-teal-700 text-left"
-            >
-              🩺 Doctor (Verified)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('admin@smartcare.hospital')}
-              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-teal-100 text-slate-700 dark:text-slate-200 font-semibold text-[11px] shadow-sm transition border border-teal-200 dark:border-teal-700 text-left"
-            >
-              🏛️ Hospital Admin
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('superadmin@smartcare.hospital')}
-              className="px-2.5 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 text-purple-700 dark:text-purple-300 font-semibold text-[11px] shadow-sm transition border border-purple-200 dark:border-purple-800 text-left"
-            >
-              🛡️ Super Admin Desk
-            </button>
-          </div>
-
-          {/* Test Status Lifecycle Row */}
-          <div className="pt-2 border-t border-teal-200/50 dark:border-teal-800/50">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-              Test Account Lifecycle Blocking:
-            </span>
-            <div className="flex flex-wrap gap-1">
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('doctor.pending@smartcare.hospital')}
-                className="px-2 py-1 rounded bg-amber-100/70 hover:bg-amber-200 text-amber-800 font-medium text-[10px]"
-              >
-                ⏳ Doctor Pending
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('doctor.rejected@smartcare.hospital')}
-                className="px-2 py-1 rounded bg-rose-100/70 hover:bg-rose-200 text-rose-800 font-medium text-[10px]"
-              >
-                ✕ Doctor Rejected
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('patient.unverified@smartcare.hospital')}
-                className="px-2 py-1 rounded bg-blue-100/70 hover:bg-blue-200 text-blue-800 font-medium text-[10px]"
-              >
-                ✉️ Email Unverified
-              </button>
-            </div>
-          </div>
         </div>
 
         {/* Account Status Alert Callouts */}

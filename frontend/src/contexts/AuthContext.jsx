@@ -132,11 +132,6 @@ export const AuthProvider = ({ children }) => {
     setUser(userData);
   };
 
-  // Quick switch for presentation demo (one-click role test)
-  const quickSwitchDemoRole = async (email) => {
-    return await login(email, 'Password123!');
-  };
-
   return (
     <AuthContext.Provider value={{
       user,
@@ -149,7 +144,6 @@ export const AuthProvider = ({ children }) => {
       logout,
       updateProfile,
       setAuthTokens,
-      quickSwitchDemoRole,
       isAuthenticated: !!user,
       isPatient: user?.role === 'patient',
       isDoctor: user?.role === 'doctor',
