@@ -228,6 +228,12 @@ export default function AccountStatusPage() {
                   <span>Affiliated Facility: <strong>{statusData.hospital.name} ({statusData.hospital.city})</strong></span>
                 </div>
               )}
+              {statusData.role === 'doctor' && appReq?.isHospitalAffiliated === false && (
+                <div className="flex items-center space-x-1.5 text-purple-600 dark:text-purple-400 pt-1 font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Practice Category: Not Affiliated with a Hospital (Reviewed ONLY by Platform Super Admin)</span>
+                </div>
+              )}
             </div>
 
             {/* Active Account Quick Action */}

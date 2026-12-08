@@ -1,15 +1,15 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { 
-  User, 
-  Stethoscope, 
-  Building2, 
-  Droplet, 
-  ArrowRight, 
-  ShieldCheck, 
-  Clock, 
-  FileCheck2, 
-  Activity 
+import {
+  User,
+  Stethoscope,
+  Building2,
+  Droplet,
+  ArrowRight,
+  ShieldCheck,
+  Clock,
+  FileCheck2,
+  Activity
 } from 'lucide-react';
 
 export default function RegisterHubPage() {
@@ -32,14 +32,14 @@ export default function RegisterHubPage() {
     {
       id: 'doctor',
       title: 'Medical Doctor',
-      subtitle: 'Clinical Practice & Teleconsult',
-      badge: 'Hospital Admin Approval',
+      subtitle: 'Hospital-Affiliated or Independent Practice',
+      badge: 'Hospital Admin or Super Admin',
       badgeColor: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border-blue-200',
       description: 'Manage clinical queue, issue e-prescriptions, update medical reports, and perform emergency break-glass record reviews.',
       icon: Stethoscope,
       iconBg: 'bg-blue-600 text-white',
       accentBorder: 'hover:border-blue-500',
-      flow: 'Email OTP -> Document Upload -> Hospital Admin Review',
+      flow: 'Choose Hospital-Affiliated or Independent -> Admin Approval',
       path: '/register/doctor'
     },
     {
@@ -113,6 +113,23 @@ export default function RegisterHubPage() {
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-4">
                   {r.description}
                 </p>
+
+                {r.id === 'doctor' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4" onClick={(e) => e.stopPropagation()}>
+                    <Link
+                      to="/register/doctor?affiliation=affiliated"
+                      className="px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-950 border border-blue-200 dark:border-blue-800 text-[11px] font-bold text-blue-800 dark:text-blue-200 text-center transition"
+                    >
+                      🏥 Affiliated with a Hospital
+                    </Link>
+                    <Link
+                      to="/register/doctor?affiliation=independent"
+                      className="px-3 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/50 dark:hover:bg-purple-950 border border-purple-200 dark:border-purple-800 text-[11px] font-bold text-purple-800 dark:text-purple-200 text-center transition"
+                    >
+                      🩺 Not Affiliated
+                    </Link>
+                  </div>
+                )}
               </div>
 
               <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">

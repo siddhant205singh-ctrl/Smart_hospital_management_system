@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import PasswordStrengthMeter from '../../components/auth/PasswordStrengthMeter';
@@ -26,10 +26,20 @@ export default function RegisterWizardPage() {
   const { role: routeRole } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { googleLogin } = useAuth();
 
   // Normalize role
   const role = routeRole || 'patient';
+
+  const initialAffiliationParam = searchParams.get('affiliation');
+  const [doctorAffiliation, setDoctorAffiliation] = useState(
+    role === 'doctor'
+      ? (initialAffiliationParam === 'affiliated' || initialAffiliationParam === 'independent'
+          ? initialAffiliationParam
+          : null)
+      : 'affiliated'
+  );
 
   const [hospitals, setHospitals] = useState([]);
   const [loadingHospitals, setLoadingHospitals] = useState(false);
@@ -55,6 +65,7 @@ export default function RegisterWizardPage() {
     specialization: 'Cardiology',
     experienceYears: '5',
     hospitalId: '',
+    practiceLocation: '',
     // Hospital Admin specific
     designation: 'Medical Superintendent / Administrator',
     hospitalName: '',
@@ -104,6 +115,28 @@ export default function RegisterWizardPage() {
       fetchHospitals();
     }
   }, [role]);
+
+  // Sync doctor affiliation from URL query param or stored redirect choice
+  useEffect(() => {
+    if (role !== 'doctor') return;
+    const param = searchParams.get('affiliation');
+    if (param === 'affiliated' || param === 'independent') {
+      setDoctorAffiliation(param);
+      sessionStorage.setItem('smartcare_doctor_affiliation', param);
+    } else if (location.state?.googlePrefill) {
+      const savedAff = sessionStorage.getItem('smartcare_doctor_affiliation');
+      if (savedAff === 'affiliated' || savedAff === 'independent') {
+        setDoctorAffiliation(savedAff);
+      }
+    }
+  }, [role, searchParams, location.state]);
+
+  const selectDoctorAffiliation = (type) => {
+    setDoctorAffiliation(type);
+    sessionStorage.setItem('smartcare_doctor_affiliation', type);
+    setSearchParams({ affiliation: type });
+    setErrorMessage('');
+  };
 
   // Hydrate Google prefill if returning from redirect callback
   useEffect(() => {
@@ -240,8 +273,14 @@ export default function RegisterWizardPage() {
         // Professional Roles: Multipart Form Data
         const form = new FormData();
         Object.keys(formData).forEach(key => {
+          if (role === 'doctor' && doctorAffiliation === 'independent' && key === 'hospitalId') {
+            return;
+          }
           form.append(key, formData[key]);
         });
+        if (role === 'doctor') {
+          form.append('isHospitalAffiliated', doctorAffiliation === 'affiliated' ? 'true' : 'false');
+        }
         if (googlePrefillToken) {
           form.append('googlePrefillToken', googlePrefillToken);
         }
@@ -268,6 +307,7 @@ export default function RegisterWizardPage() {
           const res = await api.post('/auth/register/doctor', form, {
             headers: { 'Content-Type': 'multipart/form-data' }
           });
+          sessionStorage.removeItem('smartcare_doctor_affiliation');
           handleProfSuccess(res, 'doctor');
         } else if (role === 'hospital-admin') {
           if (!files.hospital_license || !files.authorization_letter) {
@@ -356,6 +396,110 @@ export default function RegisterWizardPage() {
                 Sign In Now
               </Link>
             )}
+          </div>
+        )}
+
+        {/* Doctor Affiliation Gate: Ask First Before Showing Registration Form */}
+        {role === 'doctor' && !doctorAffiliation ? (
+          <div className="space-y-5 py-2">
+            <div className="text-center max-w-lg mx-auto space-y-1.5">
+              <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                Are you affiliated with a hospital?
+              </h2>
+              <p className="text-xs text-slate-500">
+                Choose your practice category below. SmartCare routes your credential verification based on your hospital affiliation.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Section 1: Affiliated with a Hospital */}
+              <div className="p-5 rounded-2xl border-2 border-blue-200 dark:border-blue-900 bg-blue-50/50 dark:bg-blue-950/30 flex flex-col justify-between space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm">
+                      <Building2 className="w-5 h-5" />
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 text-[10px] font-bold">
+                      Hospital Admin Approval
+                    </span>
+                  </div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Affiliated with a Hospital
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    You practice at a registered SmartCare partner hospital. Your medical council credentials will be reviewed and approved by that hospital&apos;s <strong>Hospital Admin</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectDoctorAffiliation('affiliated')}
+                  className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center space-x-1.5 shadow-md shadow-blue-600/20"
+                >
+                  <span>Yes, Affiliated with a Hospital</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Section 2: Not Affiliated with a Hospital */}
+              <div className="p-5 rounded-2xl border-2 border-purple-200 dark:border-purple-900 bg-purple-50/50 dark:bg-purple-950/30 flex flex-col justify-between space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center shadow-sm">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200 text-[10px] font-bold">
+                      Super Admin Approval Only
+                    </span>
+                  </div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Not Affiliated with a Hospital
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    You practice independently (private clinic or solo consultation). Your credentials will be reviewed and approved <strong>ONLY by the Platform Super Admin</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectDoctorAffiliation('independent')}
+                  className="w-full py-2.5 px-4 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center space-x-1.5 shadow-md shadow-purple-600/20"
+                >
+                  <span>Not Affiliated with a Hospital</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+        <>
+        {role === 'doctor' && (
+          <div className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+            doctorAffiliation === 'affiliated'
+              ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200'
+              : 'bg-purple-50/70 dark:bg-purple-950/30 border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200'
+          }`}>
+            <div className="flex items-center space-x-2">
+              {doctorAffiliation === 'affiliated' ? (
+                <Building2 className="w-4 h-4 text-blue-600 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-purple-600 shrink-0" />
+              )}
+              <span>
+                {doctorAffiliation === 'affiliated'
+                  ? <><strong>Section: Affiliated with a Hospital</strong> — Reviewed &amp; approved by your affiliated Hospital Admin.</>
+                  : <><strong>Section: Not Affiliated with a Hospital</strong> — Reviewed &amp; approved ONLY by Platform Super Admin.</>}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDoctorAffiliation(null);
+                sessionStorage.removeItem('smartcare_doctor_affiliation');
+                setSearchParams({});
+              }}
+              className="text-[11px] font-bold underline hover:opacity-80 self-start sm:self-auto shrink-0"
+            >
+              Change Affiliation
+            </button>
           </div>
         )}
 
@@ -553,19 +697,37 @@ export default function RegisterWizardPage() {
                   />
                 </div>
 
-                <div>
-                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Affiliated Hospital *</label>
-                  <select
-                    name="hospitalId"
-                    value={formData.hospitalId}
-                    onChange={handleInputChange}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                  >
-                    {hospitals.map(h => (
-                      <option key={h._id} value={h._id}>{h.name} ({h.city})</option>
-                    ))}
-                  </select>
-                </div>
+                {doctorAffiliation === 'affiliated' ? (
+                  <div>
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Affiliated Hospital *</label>
+                    <select
+                      name="hospitalId"
+                      required
+                      value={formData.hospitalId}
+                      onChange={handleInputChange}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    >
+                      {hospitals.map(h => (
+                        <option key={h._id} value={h._id}>{h.name} ({h.city})</option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Clinic / Practice Location (Optional)</label>
+                    <input
+                      type="text"
+                      name="practiceLocation"
+                      placeholder="e.g. City Heart Clinic, South Delhi"
+                      value={formData.practiceLocation}
+                      onChange={handleInputChange}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                    <span className="text-[10px] text-purple-600 dark:text-purple-400">
+                      Approval routed exclusively to Super Admin
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -938,6 +1100,8 @@ export default function RegisterWizardPage() {
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
+        </>
+        )}
 
         <p className="text-center text-xs text-slate-500 pt-2">
           Already have an account?{' '}

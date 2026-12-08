@@ -41,13 +41,13 @@ exports.bookAppointment = async (req, res, next) => {
       doctorId: doctor._id,
       patientId: req.user._id,
       date,
-      hospitalId: doctor.hospitalId._id
+      hospitalId: doctor.hospitalId?._id || null
     });
     const qrCodeDataUrl = await QRCode.toDataURL(qrPayload);
 
     const appointment = await Appointment.create({
-      hospitalId: doctor.hospitalId._id,
-      departmentId: doctor.departmentId._id,
+      ...(doctor.hospitalId?._id ? { hospitalId: doctor.hospitalId._id } : {}),
+      ...(doctor.departmentId?._id ? { departmentId: doctor.departmentId._id } : {}),
       doctorId: doctor._id,
       patientId: req.user._id,
       bookedForFamilyMember: bookedForFamilyMember || '',

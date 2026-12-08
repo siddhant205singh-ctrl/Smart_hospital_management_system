@@ -1,8 +1,8 @@
 const mongoose = require('mongoose');
 
 const appointmentSchema = new mongoose.Schema({
-  hospitalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hospital', required: true, index: true },
-  departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', required: true },
+  hospitalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hospital', index: true },
+  departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department' },
   doctorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Doctor', required: true, index: true },
   patientId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   bookedForFamilyMember: { type: String, default: '' },

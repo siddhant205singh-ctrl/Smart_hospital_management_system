@@ -2,8 +2,10 @@ const mongoose = require('mongoose');
 
 const doctorSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
-  hospitalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hospital', required: true, index: true },
-  departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', required: true, index: true },
+  isHospitalAffiliated: { type: Boolean, default: true, index: true },
+  hospitalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hospital', required: false, index: true },
+  departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', required: false, index: true },
+  practiceLocation: { type: String, trim: true, default: '' },
   specialty: { type: String, required: true },
   qualifications: [{
     degree: { type: String, required: true },

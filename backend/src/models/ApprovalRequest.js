@@ -13,6 +13,17 @@ const approvalRequestSchema = new mongoose.Schema({
     required: true,
     index: true 
   },
+  isHospitalAffiliated: {
+    type: Boolean,
+    default: true,
+    index: true
+  },
+  targetReviewerRole: {
+    type: String,
+    enum: ['hospital_admin', 'super_admin'],
+    default: 'hospital_admin',
+    index: true
+  },
   hospitalId: { 
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'Hospital', 
@@ -39,7 +50,8 @@ const approvalRequestSchema = new mongoose.Schema({
       year: Number
     }],
     bloodBankLicenseNumber: String,
-    designation: String
+    designation: String,
+    practiceLocation: String
   },
   documentIds: [{ 
     type: mongoose.Schema.Types.ObjectId, 

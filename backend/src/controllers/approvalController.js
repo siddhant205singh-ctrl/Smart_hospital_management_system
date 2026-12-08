@@ -13,6 +13,50 @@ const path = require('path');
 const fs = require('fs');
 
 /**
+ * Enforce strict reviewer routing:
+ * - Unaffiliated doctors -> Super Admin ONLY
+ * - Affiliated doctors & blood bank officers -> Affiliated Hospital Admin ONLY
+ * - Hospital Admins -> Super Admin ONLY
+ */
+const assertCanReviewRequest = (reviewer, request) => {
+  const isSuperAdmin = reviewer.role === 'super_admin';
+  const isHospitalAdmin = reviewer.role === 'hospital_admin' || reviewer.role === 'admin';
+
+  if (request.applicantRole === 'hospital_admin') {
+    if (!isSuperAdmin) {
+      return { allowed: false, error: 'Hospital Admin applications can only be reviewed by a Super Admin.' };
+    }
+    return { allowed: true };
+  }
+
+  if (request.applicantRole === 'doctor' && request.isHospitalAffiliated === false) {
+    if (!isSuperAdmin) {
+      return {
+        allowed: false,
+        error: 'Doctors not affiliated with a hospital can only be reviewed and approved by a Super Admin.'
+      };
+    }
+    return { allowed: true };
+  }
+
+  // Affiliated doctor or blood_bank_officer -> affiliated Hospital Admin only
+  if (!isHospitalAdmin) {
+    return {
+      allowed: false,
+      error: 'Affiliated staff applications can only be reviewed and approved by their affiliated Hospital Admin.'
+    };
+  }
+
+  const reqHospitalId = String(request.hospitalId?._id || request.hospitalId || '');
+  const revHospitalId = String(reviewer.hospitalId || '');
+  if (!reqHospitalId || reqHospitalId !== revHospitalId) {
+    return { allowed: false, error: 'Not authorized to review requests from other hospitals.' };
+  }
+
+  return { allowed: true };
+};
+
+/**
  * GET /api/approvals/pending
  * Retrieve pending/filtered approval requests based on reviewer role
  */
@@ -27,12 +71,23 @@ exports.getApprovalRequests = async (req, res, next) => {
     }
 
     if (reviewer.role === 'super_admin') {
-      // Super admin reviews hospital admins
-      filter.applicantRole = role || 'hospital_admin';
+      // Super admin reviews hospital admins AND unaffiliated (independent) doctors only
+      if (role === 'doctor') {
+        filter.applicantRole = 'doctor';
+        filter.isHospitalAffiliated = false;
+      } else if (role === 'hospital_admin') {
+        filter.applicantRole = 'hospital_admin';
+      } else {
+        filter.$or = [
+          { applicantRole: 'hospital_admin' },
+          { applicantRole: 'doctor', isHospitalAffiliated: false }
+        ];
+      }
     } else if (reviewer.role === 'hospital_admin' || reviewer.role === 'admin') {
-      // Hospital admin reviews doctors and blood officers affiliated with their hospital
+      // Hospital admin reviews ONLY affiliated doctors and blood officers for their hospital
       filter.hospitalId = reviewer.hospitalId;
-      if (role) {
+      filter.isHospitalAffiliated = { $ne: false };
+      if (role && ['doctor', 'blood_bank_officer'].includes(role)) {
         filter.applicantRole = role;
       } else {
         filter.applicantRole = { $in: ['doctor', 'blood_bank_officer'] };
@@ -78,10 +133,9 @@ exports.getApprovalRequestById = async (req, res, next) => {
     }
 
     // Permission check
-    if (reviewer.role === 'hospital_admin' || reviewer.role === 'admin') {
-      if (String(request.hospitalId?._id || request.hospitalId) !== String(reviewer.hospitalId)) {
-        return res.status(403).json({ error: 'Not authorized to review requests from other hospitals' });
-      }
+    const authCheck = assertCanReviewRequest(reviewer, request);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.error });
     }
 
     res.json({
@@ -107,13 +161,18 @@ exports.streamVerificationDocument = async (req, res, next) => {
       return res.status(404).json({ error: 'Document not found' });
     }
 
-    // Only owner, super_admin, or affiliated hospital_admin can view
+    // Only owner, or the authorized reviewer (super_admin for hospital_admin/independent doctor, hospital_admin for own hospital staff)
     const isOwner = String(doc.userId) === String(user._id);
-    const isSuperAdmin = user.role === 'super_admin';
-    const isHospitalAdmin = user.role === 'hospital_admin' || user.role === 'admin';
-
-    if (!isOwner && !isSuperAdmin && !isHospitalAdmin) {
-      return res.status(403).json({ error: 'Not authorized to access this document' });
+    if (!isOwner) {
+      const relatedReq = await ApprovalRequest.findOne({ documentIds: doc._id }).sort({ createdAt: -1 });
+      if (relatedReq) {
+        const authCheck = assertCanReviewRequest(user, relatedReq);
+        if (!authCheck.allowed) {
+          return res.status(403).json({ error: authCheck.error });
+        }
+      } else if (user.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Not authorized to access this document' });
+      }
     }
 
     const fullPath = path.resolve(doc.filePath);
@@ -142,6 +201,11 @@ exports.approveRequest = async (req, res, next) => {
     const request = await ApprovalRequest.findById(id).populate('applicantId');
     if (!request) {
       return res.status(404).json({ error: 'Approval request not found' });
+    }
+
+    const authCheck = assertCanReviewRequest(reviewer, request);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.error });
     }
 
     if (request.status === 'approved') {
@@ -174,7 +238,8 @@ exports.approveRequest = async (req, res, next) => {
             approvalStatus: 'approved',
             isVerified: true,
             verifiedAt: new Date(),
-            verifiedBy: reviewer._id
+            verifiedBy: reviewer._id,
+            verifiedByAdminId: reviewer._id
           } 
         }
       );
@@ -236,6 +301,11 @@ exports.rejectRequest = async (req, res, next) => {
     const request = await ApprovalRequest.findById(id).populate('applicantId');
     if (!request) {
       return res.status(404).json({ error: 'Approval request not found' });
+    }
+
+    const authCheck = assertCanReviewRequest(reviewer, request);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.error });
     }
 
     const applicant = await User.findById(request.applicantId._id);
@@ -307,6 +377,11 @@ exports.requestMoreInfo = async (req, res, next) => {
     const request = await ApprovalRequest.findById(id).populate('applicantId');
     if (!request) {
       return res.status(404).json({ error: 'Approval request not found' });
+    }
+
+    const authCheck = assertCanReviewRequest(reviewer, request);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.error });
     }
 
     const applicant = await User.findById(request.applicantId._id);

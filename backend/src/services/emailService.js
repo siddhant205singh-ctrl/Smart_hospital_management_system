@@ -221,11 +221,11 @@ const sendWelcomePatientEmail = async ({ to, name, loginUrl }) => {
   });
 };
 
-const sendApplicationSubmittedEmail = async ({ to, name, role, hospitalName }) => {
+const sendApplicationSubmittedEmail = async ({ to, name, role, hospitalName, isHospitalAffiliated = true }) => {
   return await sendMail({
     to,
     subject: 'HealthMS Professional Registration Under Review',
-    html: emailTemplates.applicationSubmitted({ name, role, hospitalName }),
+    html: emailTemplates.applicationSubmitted({ name, role, hospitalName, isHospitalAffiliated }),
     text: `Hello ${name}, your application for ${role} has been received and is currently under institutional review.`
   });
 };

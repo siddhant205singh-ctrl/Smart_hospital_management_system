@@ -440,7 +440,7 @@ export default function DoctorDirectory() {
                 <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                   <p className="flex items-center space-x-1.5">
                     <Building2 className="w-3.5 h-3.5 text-teal-600 flex-shrink-0" />
-                    <span className="truncate">{doc.hospitalId?.name}</span>
+                    <span className="truncate">{doc.hospitalId?.name || doc.practiceLocation || 'Independent Practice'}</span>
                   </p>
                   <p className="flex items-center space-x-1.5">
                     <Clock className="w-3.5 h-3.5 text-cyan-600 flex-shrink-0" />

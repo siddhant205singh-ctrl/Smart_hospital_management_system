@@ -135,7 +135,8 @@ const finalizeProfessionalRegistration = async ({ user, role, req, extraResponse
       await sendApplicationSubmittedEmail({
         to: user.email,
         name: user.name,
-        role: user.role
+        role: user.role,
+        isHospitalAffiliated: Boolean(user.hospitalId)
       });
     } catch (mailErr) {
       console.warn('[AuthController] Application submitted email warning:', mailErr.message);
@@ -295,7 +296,9 @@ exports.registerDoctor = async (req, res, next) => {
       qualifications,
       specialization,
       experienceYears,
+      isHospitalAffiliated,
       hospitalId,
+      practiceLocation,
       password,
       confirmPassword,
       googlePrefillToken
@@ -310,11 +313,26 @@ exports.registerDoctor = async (req, res, next) => {
 
     const effectiveName = googlePrefill ? googlePrefill.name : name;
     const effectiveEmail = googlePrefill ? googlePrefill.email : email;
+    const isAffiliated = !(isHospitalAffiliated === false || isHospitalAffiliated === 'false');
+    const resolvedHospitalId = isAffiliated ? hospitalId : undefined;
 
-    if (!effectiveName || !effectiveEmail || !phone || !medicalCouncilRegNumber || !specialization || !hospitalId) {
+    if (!effectiveName || !effectiveEmail || !phone || !medicalCouncilRegNumber || !specialization) {
       return res.status(400).json({
-        error: 'Please provide all required fields: name, email, phone, medical council registration number, specialization, and hospital affiliation.'
+        error: 'Please provide all required fields: name, email, phone, medical council registration number, and specialization.'
       });
+    }
+
+    if (isAffiliated && !resolvedHospitalId) {
+      return res.status(400).json({
+        error: 'Please select your affiliated hospital, or choose "Not affiliated with a hospital".'
+      });
+    }
+
+    if (isAffiliated) {
+      const hospitalExists = await Hospital.findById(resolvedHospitalId);
+      if (!hospitalExists) {
+        return res.status(400).json({ error: 'Selected affiliated hospital was not found.' });
+      }
     }
 
     if (!googlePrefill && !password) {
@@ -358,7 +376,7 @@ exports.registerDoctor = async (req, res, next) => {
         phone,
         password,
         role: 'doctor',
-        hospitalId
+        hospitalId: resolvedHospitalId
       }));
     } catch (userErr) {
       return res.status(userErr.statusCode || 400).json({ error: userErr.message });
@@ -399,13 +417,16 @@ exports.registerDoctor = async (req, res, next) => {
     const approvalRequest = await ApprovalRequest.create({
       applicantId: user._id,
       applicantRole: 'doctor',
-      hospitalId,
+      isHospitalAffiliated: isAffiliated,
+      targetReviewerRole: isAffiliated ? 'hospital_admin' : 'super_admin',
+      ...(resolvedHospitalId ? { hospitalId: resolvedHospitalId } : {}),
       professionalDetails: {
         medicalCouncilRegNumber: medicalCouncilRegNumber.trim(),
         councilState: councilState || 'National',
         specialization: specialization.trim(),
         experienceYears: Number(experienceYears) || 1,
-        qualifications: parsedQuals
+        qualifications: parsedQuals,
+        ...(practiceLocation ? { practiceLocation: practiceLocation.trim() } : {})
       },
       documentIds,
       status: 'pending'
@@ -418,21 +439,35 @@ exports.registerDoctor = async (req, res, next) => {
     await Doctor.findOneAndUpdate(
       { userId: user._id },
       {
-        userId: user._id,
-        name: user.name,
-        specialization: specialization.trim(),
-        hospitalId,
-        experienceYears: Number(experienceYears) || 1,
-        medicalCouncilRegNumber: medicalCouncilRegNumber.trim(),
-        councilState: councilState || 'National',
-        approvalStatus: 'pending',
-        isVerified: false,
-        verificationDocuments: documentIds
+        $set: {
+          userId: user._id,
+          name: user.name,
+          isHospitalAffiliated: isAffiliated,
+          specialty: specialization.trim(),
+          specialization: specialization.trim(),
+          experienceYears: Number(experienceYears) || 1,
+          medicalCouncilRegNumber: medicalCouncilRegNumber.trim(),
+          councilState: councilState || 'National',
+          practiceLocation: practiceLocation ? practiceLocation.trim() : '',
+          approvalStatus: 'pending',
+          isVerified: false,
+          verificationDocuments: documentIds,
+          ...(resolvedHospitalId ? { hospitalId: resolvedHospitalId } : {})
+        },
+        ...(!resolvedHospitalId ? { $unset: { hospitalId: '' } } : {})
       },
       { upsert: true, new: true }
     );
 
-    const payload = await finalizeProfessionalRegistration({ user, role: 'doctor', req });
+    const payload = await finalizeProfessionalRegistration({
+      user,
+      role: 'doctor',
+      req,
+      extraResponse: {
+        isHospitalAffiliated: isAffiliated,
+        targetReviewerRole: isAffiliated ? 'hospital_admin' : 'super_admin'
+      }
+    });
     res.status(201).json(payload);
   } catch (error) {
     next(error);
@@ -858,7 +893,8 @@ exports.verifyEmail = async (req, res, next) => {
       await sendApplicationSubmittedEmail({
         to: user.email,
         name: user.name,
-        role: user.role
+        role: user.role,
+        isHospitalAffiliated: Boolean(user.hospitalId)
       });
     } catch (mailErr) {
       console.warn('[AuthController] Application submitted email warning:', mailErr.message);
@@ -1424,6 +1460,8 @@ exports.getAccountStatus = async (req, res, next) => {
       approvalRequest: approvalRequest ? {
         id: approvalRequest._id,
         status: approvalRequest.status,
+        isHospitalAffiliated: approvalRequest.isHospitalAffiliated,
+        targetReviewerRole: approvalRequest.targetReviewerRole,
         rejectionReason: approvalRequest.rejectionReason,
         requestedInfoComments: approvalRequest.requestedInfoComments,
         resubmissionCount: approvalRequest.resubmissionCount,

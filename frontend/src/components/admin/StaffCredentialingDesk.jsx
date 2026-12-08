@@ -1,15 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
-import { 
-  ShieldCheck, 
-  Stethoscope, 
-  Droplet, 
-  FileText, 
-  CheckCircle2, 
-  XCircle, 
-  Clock, 
-  Eye, 
-  AlertCircle, 
+import {
+  ShieldCheck,
+  Stethoscope,
+  Droplet,
+  FileText,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Eye,
+  AlertCircle,
   RefreshCw,
   ExternalLink,
   MessageSquare
@@ -48,7 +48,7 @@ export default function StaffCredentialingDesk({ roleFilter = null }) {
 
   useEffect(() => {
     fetchApprovals();
-  }, [activeTab]);
+  }, [activeTab, roleFilter]);
 
   const handleActionSubmit = async () => {
     if (!selectedReq || !actionType) return;
@@ -112,11 +112,10 @@ export default function StaffCredentialingDesk({ roleFilter = null }) {
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
-              className={`px-3 py-1 rounded-lg capitalize transition ${
-                activeTab === tab
-                  ? 'bg-white dark:bg-slate-900 text-teal-600 dark:text-teal-400 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              className={`px-3 py-1 rounded-lg capitalize transition ${activeTab === tab
+                ? 'bg-white dark:bg-slate-900 text-teal-600 dark:text-teal-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                }`}
             >
               {tab}
             </button>
@@ -168,26 +167,36 @@ export default function StaffCredentialingDesk({ roleFilter = null }) {
                       {isDoctor ? <Stethoscope className="w-5 h-5" /> : isOfficer ? <Droplet className="w-5 h-5 text-rose-600" /> : <ShieldCheck className="w-5 h-5" />}
                     </div>
                     <div>
-                      <div className="flex items-center space-x-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-slate-900 dark:text-white text-sm">{applicant?.name || 'Applicant'}</span>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 uppercase">
                           {req.applicantRole?.replace(/_/g, ' ')}
                         </span>
+                        {isDoctor && (
+                          req.isHospitalAffiliated === false ? (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">
+                              Not Affiliated • Super Admin
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                              Hospital-Affiliated{req.hospitalId?.name ? `: ${req.hospitalId.name}` : ''}
+                            </span>
+                          )
+                        )}
                       </div>
                       <span className="text-xs text-slate-500">{applicant?.email} • {applicant?.phone}</span>
                     </div>
                   </div>
 
                   <div className="flex items-center space-x-2">
-                    <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full capitalize border ${
-                      req.status === 'approved' 
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : req.status === 'rejected'
+                    <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full capitalize border ${req.status === 'approved'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : req.status === 'rejected'
                         ? 'bg-rose-50 text-rose-700 border-rose-200'
                         : req.status === 'info_requested'
-                        ? 'bg-purple-50 text-purple-700 border-purple-200'
-                        : 'bg-amber-50 text-amber-700 border-amber-200'
-                    }`}>
+                          ? 'bg-purple-50 text-purple-700 border-purple-200'
+                          : 'bg-amber-50 text-amber-700 border-amber-200'
+                      }`}>
                       Status: {req.status?.replace(/_/g, ' ')}
                     </span>
                   </div>
@@ -382,13 +391,12 @@ export default function StaffCredentialingDesk({ roleFilter = null }) {
                 type="button"
                 disabled={actionLoading}
                 onClick={handleActionSubmit}
-                className={`flex-1 py-2 font-bold rounded-xl text-xs text-white transition ${
-                  actionType === 'approve'
-                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : actionType === 'reject'
+                className={`flex-1 py-2 font-bold rounded-xl text-xs text-white transition ${actionType === 'approve'
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : actionType === 'reject'
                     ? 'bg-rose-600 hover:bg-rose-700'
                     : 'bg-purple-600 hover:bg-purple-700'
-                }`}
+                  }`}
               >
                 {actionLoading ? 'Processing...' : 'Confirm'}
               </button>

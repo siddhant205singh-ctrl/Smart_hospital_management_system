@@ -23,6 +23,7 @@ delete process.env.BREVO_API_KEY;
 delete process.env.RESEND_API_KEY;
 
 const mongoose = require('mongoose');
+const fs = require('fs');
 const axios = require('axios');
 const { OAuth2Client } = require('google-auth-library');
 const app = require('../app');
@@ -32,7 +33,9 @@ const AuditLog = require('../models/AuditLog');
 const OtpToken = require('../models/OtpToken');
 const RefreshToken = require('../models/RefreshToken');
 const ApprovalRequest = require('../models/ApprovalRequest');
+const VerificationDocument = require('../models/VerificationDocument');
 const Hospital = require('../models/Hospital');
+const { generateAccessToken } = require('../utils/tokenUtils');
 
 // Deterministic token registry for stubbing OAuth2Client.verifyIdToken
 const MOCK_TOKENS = new Map();
@@ -427,6 +430,134 @@ async function runTests() {
       role: 'doctor'
     });
     assert(prefillRes.status === 200 && prefillRes.data.action === 'prefill_ready' && Boolean(prefillRes.data.prefillToken), 'Professional Google prefill returns signed prefillToken without creating user');
+
+    // ---------------------------------------------------------------
+    // TEST 11: Affiliated vs Unaffiliated Doctor Registration & Approval Routing
+    // ---------------------------------------------------------------
+    console.log('\n11. Affiliated vs Unaffiliated Doctor approval isolation:');
+    const testHospital = await Hospital.create({
+      name: 'Test City Hospital',
+      code: 'TCH-01',
+      city: 'Delhi',
+      phone: '+91-11-22223333',
+      emergencyContact: '108',
+      approvalStatus: 'approved',
+      isVerified: true
+    });
+
+    const hospitalAdminUser = await User.create({
+      name: 'City Hospital Admin',
+      email: 'hosp.admin.test@example.com',
+      phone: '+91-9444444444',
+      password: 'AdminCare#2026!Secure',
+      role: 'hospital_admin',
+      hospitalId: testHospital._id,
+      status: 'active',
+      emailVerifiedAt: new Date()
+    });
+    const superAdminUser = await User.findOne({ role: 'super_admin' });
+    const hospAdminToken = generateAccessToken(hospitalAdminUser._id, 'hospital_admin');
+    const superAdminToken = generateAccessToken(superAdminUser._id, 'super_admin');
+
+    const buildDoctorForm = (fields) => {
+      const form = new FormData();
+      Object.entries(fields).forEach(([k, v]) => form.append(k, v));
+      const dummyPdf = new Blob([Buffer.from('%PDF-1.4 test doc')], { type: 'application/pdf' });
+      form.append('gov_photo_id', dummyPdf, 'gov_id.pdf');
+      form.append('medical_degree', dummyPdf, 'degree.pdf');
+      form.append('council_registration_cert', dummyPdf, 'council.pdf');
+      return form;
+    };
+
+    // 11a. Affiliated Doctor via Google Prefill -> Hospital Admin ONLY
+    registerMockToken('tok_aff_doc', {
+      sub: 'sub-aff-doc-1',
+      email: 'dr.affiliated@gmail.com',
+      name: 'Dr. Affiliated'
+    });
+    const affPrefill = await api.post('/auth/google', {
+      credential: 'tok_aff_doc',
+      intent: 'register_prefill',
+      role: 'doctor'
+    });
+    const affForm = buildDoctorForm({
+      phone: '+91-9555555551',
+      medicalCouncilRegNumber: 'MCI-AFF-1001',
+      specialization: 'Cardiology',
+      isHospitalAffiliated: 'true',
+      hospitalId: String(testHospital._id),
+      googlePrefillToken: affPrefill.data.prefillToken
+    });
+    const affRegRes = await api.post('/auth/register/doctor', affForm);
+    assert(affRegRes.status === 201 && affRegRes.data.isHospitalAffiliated === true && affRegRes.data.targetReviewerRole === 'hospital_admin', 'Affiliated doctor routed to hospital_admin');
+
+    // 11b. Unaffiliated Doctor via Google Prefill -> Super Admin ONLY
+    registerMockToken('tok_indep_doc', {
+      sub: 'sub-indep-doc-1',
+      email: 'dr.independent@gmail.com',
+      name: 'Dr. Independent'
+    });
+    const indepPrefill = await api.post('/auth/google', {
+      credential: 'tok_indep_doc',
+      intent: 'register_prefill',
+      role: 'doctor'
+    });
+    const indepForm = buildDoctorForm({
+      phone: '+91-9555555552',
+      medicalCouncilRegNumber: 'MCI-IND-2002',
+      specialization: 'Neurology',
+      isHospitalAffiliated: 'false',
+      practiceLocation: 'Independent Heart Clinic',
+      googlePrefillToken: indepPrefill.data.prefillToken
+    });
+    const indepRegRes = await api.post('/auth/register/doctor', indepForm);
+    assert(indepRegRes.status === 201 && indepRegRes.data.isHospitalAffiliated === false && indepRegRes.data.targetReviewerRole === 'super_admin', 'Unaffiliated doctor routed exclusively to super_admin');
+
+    const affReq = await ApprovalRequest.findOne({ 'professionalDetails.medicalCouncilRegNumber': 'MCI-AFF-1001' });
+    const indepReq = await ApprovalRequest.findOne({ 'professionalDetails.medicalCouncilRegNumber': 'MCI-IND-2002' });
+
+    // Check list isolation
+    const hospListRes = await api.get('/approvals/pending?status=pending&role=doctor', {
+      headers: { Authorization: `Bearer ${hospAdminToken}` }
+    });
+    const hospReqIds = (hospListRes.data.requests || []).map((r) => String(r._id));
+    assert(hospReqIds.includes(String(affReq._id)) && !hospReqIds.includes(String(indepReq._id)), 'Hospital Admin sees affiliated doctor and NOT unaffiliated doctor');
+
+    const superListRes = await api.get('/approvals/pending?status=pending&role=doctor', {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    const superReqIds = (superListRes.data.requests || []).map((r) => String(r._id));
+    assert(superReqIds.includes(String(indepReq._id)) && !superReqIds.includes(String(affReq._id)), 'Super Admin sees unaffiliated doctor and NOT affiliated doctor');
+
+    // Cross-approval blocking
+    const hospApproveIndepRes = await api.post(`/approvals/${indepReq._id}/approve`, {}, {
+      headers: { Authorization: `Bearer ${hospAdminToken}` }
+    });
+    assert(hospApproveIndepRes.status === 403, 'Hospital Admin is blocked from approving unaffiliated doctor');
+
+    const superApproveAffRes = await api.post(`/approvals/${affReq._id}/approve`, {}, {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    assert(superApproveAffRes.status === 403, 'Super Admin is blocked from approving hospital-affiliated doctor');
+
+    // Authorized approvals succeed
+    const hospApproveAffRes = await api.post(`/approvals/${affReq._id}/approve`, {}, {
+      headers: { Authorization: `Bearer ${hospAdminToken}` }
+    });
+    assert(hospApproveAffRes.status === 200, 'Affiliated Hospital Admin approves affiliated doctor');
+
+    const superApproveIndepRes = await api.post(`/approvals/${indepReq._id}/approve`, {}, {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    assert(superApproveIndepRes.status === 200, 'Super Admin approves unaffiliated doctor');
+
+    // Cleanup uploaded test files created during Test 11
+    const uploadedDocs = await VerificationDocument.find({});
+    for (const d of uploadedDocs) {
+      if (d.filePath && fs.existsSync(d.filePath)) {
+        fs.unlinkSync(d.filePath);
+      }
+    }
 
     console.log('\n================================================================');
     console.log(`Results: ${passed} Passed, ${failed} Failed`);
