@@ -137,9 +137,9 @@ const seedData = async (shouldExit = true) => {
     // 0. Super Admin (Platform Oversight)
     const superAdminUser = await User.create({
       name: 'Dr. Arvind Sharma (Super Admin)',
-      email: 'superadmin@smartcare.hospital',
+      email: 'healthmscare@gmail.com',
       password: commonPassword,
-      phone: '+91-9811000000',
+      phone: '+91-9214556654',
       role: 'super_admin',
       status: 'active',
       emailVerifiedAt: new Date(),
@@ -291,7 +291,7 @@ const seedData = async (shouldExit = true) => {
         avatar: p.avatar
       });
 
-      const dept = departments.find(d => 
+      const dept = departments.find(d =>
         d.hospitalId.toString() === hospitals[p.hospitalIdx]._id.toString() &&
         d.name.toLowerCase() === p.specialty.toLowerCase()
       ) || departments[0];

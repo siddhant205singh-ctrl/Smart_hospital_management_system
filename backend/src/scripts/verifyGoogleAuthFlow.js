@@ -262,8 +262,8 @@ async function runTests() {
     // Super Admin disabled by default
     await User.create({
       name: 'Platform Super Admin',
-      email: 'super@smartcare.hospital',
-      phone: '+91-9000000000',
+      email: 'healthmscare@gmail.com',
+      phone: '+91-9214556654',
       password: 'Password123!',
       role: 'super_admin',
       status: 'active',
