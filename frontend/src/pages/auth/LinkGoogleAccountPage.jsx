@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import OtpInputSixBox from '../../components/auth/OtpInputSixBox';
+import BrandLogo from '../../components/ui/BrandLogo';
 import { Link2, Lock, Mail, ArrowLeft, ArrowRight, AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
 
 export default function LinkGoogleAccountPage() {
@@ -126,8 +127,8 @@ export default function LinkGoogleAccountPage() {
     <div className="min-h-[85vh] flex items-center justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-6">
         <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center mx-auto shadow-lg shadow-amber-500/30">
-            <Link2 className="w-6 h-6" />
+          <div className="flex justify-center">
+            <BrandLogo sizeClass="h-12 sm:h-14" />
           </div>
           <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
             {t('google.linkTitle', 'Link Your Google Account')}

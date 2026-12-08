@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
+import BrandLogo from '../../components/ui/BrandLogo';
 import { Activity, Clock, Volume2, Building2 } from 'lucide-react';
 
 export default function WaitingRoomDisplayPage() {
@@ -60,11 +61,9 @@ export default function WaitingRoomDisplayPage() {
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-6">
         <div className="flex items-center space-x-4">
-          <div className="w-12 h-12 rounded-2xl bg-teal-600 flex items-center justify-center text-white shadow-xl shadow-teal-500/30 flex-shrink-0">
-            <Activity className="w-7 h-7" />
-          </div>
+          <BrandLogo forceTheme="dark" sizeClass="h-12 sm:h-14" className="shrink-0" />
           <div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">HealthMS OPD Display</h1>
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white">OPD Live Queue Display</h1>
             <p className="text-xs text-teal-400 font-semibold">Apollo Indraprastha Medical Center • Live Queue Hub</p>
           </div>
         </div>

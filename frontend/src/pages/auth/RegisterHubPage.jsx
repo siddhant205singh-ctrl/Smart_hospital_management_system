@@ -11,6 +11,7 @@ import {
   FileCheck2,
   Activity
 } from 'lucide-react';
+import BrandLogo from '../../components/ui/BrandLogo';
 
 export default function RegisterHubPage() {
   const navigate = useNavigate();
@@ -74,6 +75,9 @@ export default function RegisterHubPage() {
     <div className="min-h-[85vh] py-10 px-4 sm:px-6 lg:px-8 max-w-6xl mx-auto">
       {/* Header */}
       <div className="text-center max-w-2xl mx-auto mb-10 space-y-3">
+        <div className="flex justify-center">
+          <BrandLogo sizeClass="h-14 sm:h-16" />
+        </div>
         <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 text-xs font-semibold">
           <ShieldCheck className="w-4 h-4" />
           <span>Role-Based Verified Access Architecture</span>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import api from '../../services/api';
+import BrandLogo from '../../components/ui/BrandLogo';
 import { 
   ShieldCheck, 
   Clock, 
@@ -146,8 +147,8 @@ export default function AccountStatusPage() {
     <div className="min-h-[85vh] py-10 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto space-y-8">
       {/* Search Header */}
       <div className="text-center space-y-2">
-        <div className="w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-teal-600/30">
-          <ShieldCheck className="w-6 h-6" />
+        <div className="flex justify-center">
+          <BrandLogo sizeClass="h-12 sm:h-14" />
         </div>
         <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight">
           Application Credential Tracking

@@ -1,10 +1,30 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, PhoneCall, Droplet } from 'lucide-react';
+import { PhoneCall, Droplet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useAuth } from '../../contexts/AuthContext';
+import BrandLogo from '../ui/BrandLogo';
 
 export default function Footer() {
   const { t } = useTranslation();
+  const { user } = useAuth();
+
+  if (user?.role === 'doctor') {
+    return (
+      <footer className="border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <Link to="/doctor-console" className="inline-block">
+            <BrandLogo sizeClass="h-9" />
+          </Link>
+          <p className="text-[11px] text-slate-400">{t('footer.copyright')}</p>
+          <div className="flex space-x-4 text-[11px]">
+            <Link to="/legal-policy" className="hover:text-teal-600">{t('footer.privacy')}</Link>
+            <Link to="/legal-policy" className="hover:text-teal-600">{t('footer.terms')}</Link>
+          </div>
+        </div>
+      </footer>
+    );
+  }
 
   return (
     <footer className="border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-xs">
@@ -12,12 +32,9 @@ export default function Footer() {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           {/* Col 1: Brand & Mission */}
           <div className="space-y-3">
-            <div className="flex items-center space-x-2">
-              <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center text-white">
-                <Activity className="w-5 h-5" />
-              </div>
-              <span className="text-base font-bold text-slate-900 dark:text-white">HealthMS</span>
-            </div>
+            <Link to="/" className="inline-block">
+              <BrandLogo sizeClass="h-11 sm:h-12" />
+            </Link>
             <p className="text-slate-500 leading-relaxed text-xs">
               {t('footer.mission')}
             </p>

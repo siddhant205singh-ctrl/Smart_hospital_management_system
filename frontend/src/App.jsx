@@ -1,5 +1,6 @@
 import React from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { useAuth } from './contexts/AuthContext';
 import Navbar from './components/layout/Navbar';
 import Footer from './components/layout/Footer';
 import MobileBottomNav from './components/layout/MobileBottomNav';
@@ -37,7 +38,10 @@ import FullAssistantPage from './pages/ai/FullAssistantPage';
 
 export default function App() {
   const location = useLocation();
+  const { user } = useAuth();
   const isDisplayScreen = location.pathname === '/waiting-room-display';
+  const isDoctor = user?.role === 'doctor';
+  const doctorGuard = (el) => (isDoctor ? <Navigate to="/doctor-console" replace /> : el);
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans selection:bg-teal-500 selection:text-white">
@@ -45,7 +49,7 @@ export default function App() {
 
       <main className="flex-1 pb-16 md:pb-0">
         <Routes>
-          <Route path="/" element={<LandingPage />} />
+          <Route path="/" element={doctorGuard(<LandingPage />)} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterHubPage />} />
           <Route path="/register/:role" element={<RegisterWizardPage />} />
@@ -57,11 +61,11 @@ export default function App() {
           <Route path="/auth/google/callback" element={<GoogleCallbackPage />} />
           <Route path="/privacy" element={<LegalPolicyLifeShare />} />
           <Route path="/terms" element={<LegalPolicyLifeShare />} />
-          <Route path="/super-admin/approvals" element={<SuperAdminApprovalsPage />} />
-          <Route path="/doctors" element={<DoctorDirectory />} />
-          <Route path="/my-queue" element={<LiveQueueTrackerPage />} />
-          <Route path="/health-timeline" element={<HealthTimelinePage />} />
-          <Route path="/consent" element={<ConsentManagerPage />} />
+          <Route path="/super-admin/approvals" element={doctorGuard(<SuperAdminApprovalsPage />)} />
+          <Route path="/doctors" element={doctorGuard(<DoctorDirectory />)} />
+          <Route path="/my-queue" element={doctorGuard(<LiveQueueTrackerPage />)} />
+          <Route path="/health-timeline" element={doctorGuard(<HealthTimelinePage />)} />
+          <Route path="/consent" element={doctorGuard(<ConsentManagerPage />)} />
           
           {/* Role-governed Dashboards */}
           <Route path="/dashboard" element={<RoleDashboardRouter />} />
@@ -75,18 +79,18 @@ export default function App() {
 
           {/* LifeShare & Emergency */}
           <Route path="/lifeshare" element={<LifeSharePortal />} />
-          <Route path="/blood-availability" element={<BloodAvailabilityPublic />} />
+          <Route path="/blood-availability" element={doctorGuard(<BloodAvailabilityPublic />)} />
           <Route path="/legal-policy" element={<LegalPolicyLifeShare />} />
-          <Route path="/waiting-room-display" element={<WaitingRoomDisplayPage />} />
+          <Route path="/waiting-room-display" element={doctorGuard(<WaitingRoomDisplayPage />)} />
           <Route path="/my-profile" element={<UserProfilePage />} />
-          <Route path="/emergency-desk" element={<ProtectedRoute allowedRoles={['doctor']}><DoctorEmergencyViewPage /></ProtectedRoute>} />
-          <Route path="/ai-assistant" element={<FullAssistantPage />} />
+          <Route path="/emergency-desk" element={doctorGuard(<ProtectedRoute allowedRoles={['doctor']}><DoctorEmergencyViewPage /></ProtectedRoute>)} />
+          <Route path="/ai-assistant" element={doctorGuard(<FullAssistantPage />)} />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<Navigate to={isDoctor ? '/doctor-console' : '/'} replace />} />
         </Routes>
       </main>
 
-      {!isDisplayScreen && <SmartCareChatWidget />}
+      {!isDisplayScreen && !isDoctor && <SmartCareChatWidget />}
       {!isDisplayScreen && <Footer />}
       {!isDisplayScreen && <MobileBottomNav />}
     </div>

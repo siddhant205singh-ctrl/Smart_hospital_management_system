@@ -4,6 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTranslation } from 'react-i18next';
 import OtpInputSixBox from '../../components/auth/OtpInputSixBox';
 import GoogleSignInButton from '../../components/auth/GoogleSignInButton';
+import BrandLogo from '../../components/ui/BrandLogo';
 import { 
   Activity, 
   Lock, 
@@ -198,8 +199,8 @@ export default function LoginPage() {
         
         {/* Logo & Title */}
         <div className="text-center">
-          <div className="w-12 h-12 rounded-2xl bg-teal-600 flex items-center justify-center text-white mx-auto shadow-lg shadow-teal-600/30">
-            <Activity className="w-7 h-7" />
+          <div className="flex justify-center">
+            <BrandLogo sizeClass="h-14 sm:h-16" />
           </div>
           <h2 className="mt-4 text-2xl font-black text-slate-900 dark:text-white tracking-tight">
             {t('auth.signInTitle') || 'Sign In to HealthMS'}

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTranslation } from 'react-i18next';
 import { Activity, Lock, Mail, User, Phone, Droplet, ArrowRight } from 'lucide-react';
+import BrandLogo from '../../components/ui/BrandLogo';
 
 export default function RegisterPage() {
   const { register } = useAuth();
@@ -39,8 +40,8 @@ export default function RegisterPage() {
     <div className="min-h-[80vh] flex items-center justify-center py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
       <div className="max-w-md w-full space-y-6 bg-white dark:bg-slate-900 p-6 sm:p-8 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800">
         <div className="text-center">
-          <div className="w-12 h-12 rounded-2xl bg-teal-600 flex items-center justify-center text-white mx-auto shadow-lg shadow-teal-600/30">
-            <Activity className="w-7 h-7" />
+          <div className="flex justify-center">
+            <BrandLogo sizeClass="h-14 sm:h-16" />
           </div>
           <h2 className="mt-4 text-2xl font-black text-slate-900 dark:text-white">{t('auth.registerTitle')}</h2>
           <p className="mt-1 text-xs text-slate-500">{t('auth.registerSubtitle')}</p>

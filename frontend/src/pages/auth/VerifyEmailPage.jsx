@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import OtpInputSixBox from '../../components/auth/OtpInputSixBox';
+import BrandLogo from '../../components/ui/BrandLogo';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -178,8 +179,8 @@ export default function VerifyEmailPage() {
         {!verifiedState && (
           <>
             <div className="text-center space-y-2">
-              <div className="w-12 h-12 rounded-2xl bg-teal-600 flex items-center justify-center text-white mx-auto shadow-lg shadow-teal-600/30">
-                <Mail className="w-6 h-6" />
+              <div className="flex justify-center">
+                <BrandLogo sizeClass="h-12 sm:h-14" />
               </div>
               <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">Verify Your Email</h1>
               <p className="text-xs text-slate-500">

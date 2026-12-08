@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import OtpInputSixBox from '../../components/auth/OtpInputSixBox';
 import PasswordStrengthMeter from '../../components/auth/PasswordStrengthMeter';
+import BrandLogo from '../../components/ui/BrandLogo';
 import { 
   KeyRound, 
   Mail, 
@@ -110,8 +111,8 @@ export default function ForgotPasswordPage() {
         
         {/* Header */}
         <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-teal-600/30">
-            <KeyRound className="w-6 h-6" />
+          <div className="flex justify-center">
+            <BrandLogo sizeClass="h-12 sm:h-14" />
           </div>
           <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
             Reset Password

@@ -3,6 +3,7 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../contexts/AuthContext';
 import { Phone, Calendar, ShieldCheck, CheckCircle2, AlertCircle, ArrowRight, UserCheck } from 'lucide-react';
+import BrandLogo from '../../components/ui/BrandLogo';
 
 export default function CompleteProfilePage() {
   const { t } = useTranslation();
@@ -114,8 +115,8 @@ export default function CompleteProfilePage() {
     <div className="min-h-[85vh] flex items-center justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-lg w-full bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-6">
         <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-teal-600/30">
-            <UserCheck className="w-6 h-6" />
+          <div className="flex justify-center">
+            <BrandLogo sizeClass="h-12 sm:h-14" />
           </div>
           <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
             {t('google.completeProfileTitle', 'Complete Your Profile')}
