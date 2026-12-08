@@ -87,17 +87,19 @@ export default function MobileBottomNav() {
       </NavLink>
 
       {/* Find Doctors */}
-      <NavLink
-        to="/doctors"
-        className={({ isActive }) =>
-          `flex flex-col items-center py-1 px-2 rounded-xl transition ${
-            isActive ? 'text-teal-600 dark:text-teal-400 font-bold' : 'text-slate-500 dark:text-slate-400'
-          }`
-        }
-      >
-        <Stethoscope className="w-5 h-5 mb-0.5" />
-        <span>Doctors</span>
-      </NavLink>
+      {!['admin', 'hospital_admin', 'super_admin', 'receptionist', 'hospital', 'blood_bank_officer'].includes(user?.role) && (
+        <NavLink
+          to="/doctors"
+          className={({ isActive }) =>
+            `flex flex-col items-center py-1 px-2 rounded-xl transition ${
+              isActive ? 'text-teal-600 dark:text-teal-400 font-bold' : 'text-slate-500 dark:text-slate-400'
+            }`
+          }
+        >
+          <Stethoscope className="w-5 h-5 mb-0.5" />
+          <span>Doctors</span>
+        </NavLink>
+      )}
 
       {/* Live Queue / Console */}
       <NavLink

@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import api from '../../services/api';
+import { useSocket } from '../../contexts/SocketContext';
 import RaiseBloodAlertModal from './RaiseBloodAlertModal';
 import RaiseBloodRequestModal from '../../components/lifeshare/RaiseBloodRequestModal';
 import {
@@ -18,13 +20,17 @@ import {
   Radio,
   CheckCircle2,
   Zap,
-  Send
+  Send,
+  Bell
 } from 'lucide-react';
 
 export default function BloodBankDashboard() {
+  const { socket } = useSocket();
+  const [activeSection, setActiveSection] = useState('requests');
   const [bloodRequests, setBloodRequests] = useState([]);
   const [inventory, setInventory] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [donorNotifications, setDonorNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showDonationModal, setShowDonationModal] = useState(false);
   const [showAlertModal, setShowAlertModal] = useState(false);
@@ -44,12 +50,17 @@ export default function BloodBankDashboard() {
 
   const fetchData = async () => {
     try {
-      const [reqsRes, invRes, alertsRes] = await Promise.all([
+      const [reqsRes, invRes, alertsRes, notifRes] = await Promise.all([
         api.get('/blood-requests'),
         api.get('/blood-inventory/public'),
-        api.get('/blood-alerts/active')
+        api.get('/blood-alerts/active'),
+        api.get('/notifications').catch(() => ({ data: { notifications: [] } }))
       ]);
       setBloodRequests(reqsRes.data.requests || []);
+      const relevant = (notifRes.data?.notifications || []).filter((n) =>
+        ['voluntary_donation_offer', 'blood_alert_response', 'blood_urgent_need'].includes(n.type)
+      );
+      setDonorNotifications(relevant);
       
       let invList = invRes.data.inventory;
       if (!invList && invRes.data.bloodGroups) {
@@ -76,6 +87,26 @@ export default function BloodBankDashboard() {
   useEffect(() => {
     fetchData();
   }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+    const onOffer = () => fetchData();
+    socket.on('blood_bank:voluntary_donor_offer', onOffer);
+    socket.on('blood_alert:response_update', onOffer);
+    return () => {
+      socket.off('blood_bank:voluntary_donor_offer', onOffer);
+      socket.off('blood_alert:response_update', onOffer);
+    };
+  }, [socket]);
+
+  const handleMarkDonorNotifRead = async (id) => {
+    try {
+      await api.put(`/notifications/${id}/read`);
+      setDonorNotifications((prev) => prev.map((n) => (n._id === id ? { ...n, isRead: true } : n)));
+    } catch {
+      // ignore
+    }
+  };
 
   const handleRecordDonation = async (e) => {
     e.preventDefault();
@@ -120,54 +151,216 @@ export default function BloodBankDashboard() {
     }
   };
 
+  const unreadDonorCount = donorNotifications.filter((n) => !n.isRead).length;
+
+  const sidebarSections = [
+    { id: 'requests', label: 'Allocation Queue', icon: Clock, count: bloodRequests.length },
+    { id: 'notifications', label: 'Donor Notifications', icon: Bell, count: unreadDonorCount },
+    { id: 'alerts', label: 'Shortage Broadcasts', icon: Radio, count: alerts.length },
+    { id: 'inventory', label: 'Blood Stock', icon: Droplet }
+  ];
+
+  const activeSectionMeta = sidebarSections.find((s) => s.id === activeSection) || sidebarSections[0];
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-      {/* Header Banner */}
-      <div className="bg-gradient-to-r from-rose-700 via-rose-600 to-amber-700 rounded-3xl p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center space-x-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 radar-live"></span>
-            <span className="text-xs font-bold uppercase tracking-wider text-rose-200">
-              LifeShare Blood Bank Command
-            </span>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* Left Sidebar Navigation Menu */}
+        <aside className="w-full lg:w-64 shrink-0 lg:sticky lg:top-20 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm p-3 sm:p-4 space-y-3">
+          <div className="px-2 pt-1 pb-2 border-b border-slate-100 dark:border-slate-800 hidden lg:block">
+            <div className="flex items-center space-x-2">
+              <span className="w-2 h-2 rounded-full bg-rose-500 radar-live"></span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                LifeShare Command
+              </span>
+            </div>
+            <h2 className="text-sm font-black text-slate-900 dark:text-white mt-1">
+              Blood Bank Menu
+            </h2>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black mt-1">
-            Blood Inventory & Priority Allocation Desk
-          </h1>
-          <p className="text-xs text-rose-100 mt-0.5">
-            Voluntary, unpaid donations screened under NBTC standards. Clinical urgency strictly prioritizes all requests.
+
+          <nav aria-label="Blood Bank sections" className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0">
+            {sidebarSections.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-xs font-bold whitespace-nowrap transition text-left w-auto lg:w-full ${
+                    isActive
+                      ? 'bg-rose-600 text-white shadow-md shadow-rose-600/20'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="flex items-center space-x-2.5">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {typeof item.count === 'number' && item.count > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="hidden lg:block pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <p className="px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Quick Actions
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowBloodRequestModal(true)}
+              className="w-full px-3.5 py-2.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 font-bold text-xs rounded-2xl transition flex items-center space-x-2"
+            >
+              <Droplet className="w-4 h-4 shrink-0" />
+              <span>Raise Blood Request</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAlertModal(true)}
+              className="w-full px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-2xl transition flex items-center space-x-2"
+            >
+              <Radio className="w-4 h-4 text-rose-500 shrink-0" />
+              <span>Raise Shortage Alert</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDonationModal(true)}
+              className="w-full px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-2xl transition flex items-center space-x-2"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Record Donation</span>
+            </button>
+            <Link
+              to="/lifeshare"
+              className="w-full px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-rose-600 dark:text-rose-400 font-bold text-xs rounded-2xl transition flex items-center space-x-2"
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span>LifeShare Network</span>
+            </Link>
+          </div>
+        </aside>
+
+        {/* Right Content Workspace */}
+        <div className="flex-1 min-w-0 w-full space-y-6">
+          {/* Header Banner */}
+          <div className="bg-gradient-to-r from-rose-700 via-rose-600 to-amber-700 rounded-3xl p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center space-x-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 radar-live"></span>
+                <span className="text-xs font-bold uppercase tracking-wider text-rose-200">
+                  LifeShare Blood Bank Command
+                </span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-black mt-1">
+                {activeSectionMeta.label}
+              </h1>
+              <p className="text-xs text-rose-100 mt-0.5">
+                Voluntary, unpaid donations screened under NBTC standards. Clinical urgency strictly prioritizes all requests.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row lg:hidden items-stretch sm:items-center gap-2 flex-shrink-0 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setShowBloodRequestModal(true)}
+                className="px-4 py-2.5 bg-white text-rose-700 hover:bg-rose-50 font-bold text-xs rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
+              >
+                <Droplet className="w-4 h-4 fill-rose-600 text-rose-600" />
+                <span>Raise Blood Request</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowAlertModal(true)}
+                className="px-4 py-2.5 bg-rose-950 hover:bg-rose-900 text-white font-bold text-xs rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
+              >
+                <Radio className="w-4 h-4 text-rose-400 animate-pulse" />
+                <span>Raise Shortage Alert</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowDonationModal(true)}
+                className="px-4 py-2.5 bg-rose-800 hover:bg-rose-900 text-white font-bold text-xs rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Record Verified Donation</span>
+              </button>
+            </div>
+          </div>
+
+      {/* Incoming Voluntary Donor Notifications */}
+      {activeSection === 'notifications' && (
+      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-rose-200 dark:border-rose-900/50 shadow-sm space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+              <Users className="w-5 h-5 text-rose-600" />
+              <span>Incoming Voluntary Donor Notifications ({donorNotifications.filter(n => !n.isRead).length} unread)</span>
+            </h2>
+            <p className="text-xs text-slate-500">
+              Real-time alerts when patients volunteer to donate blood or are redirected to an emergency hospital.
+            </p>
+          </div>
+        </div>
+
+        {donorNotifications.length === 0 ? (
+          <p className="text-xs text-slate-400 py-2">
+            No incoming voluntary donor offers yet. When a patient offers to donate blood, their details appear here immediately.
           </p>
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-shrink-0 w-full sm:w-auto">
-          <button
-            onClick={() => setShowBloodRequestModal(true)}
-            className="px-4 py-2.5 bg-white text-rose-700 hover:bg-rose-50 font-bold text-xs rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
-          >
-            <Droplet className="w-4 h-4 fill-rose-600 text-rose-600" />
-            <span>Raise Blood Request</span>
-          </button>
-
-          <button
-            onClick={() => setShowAlertModal(true)}
-            className="px-4 py-2.5 bg-rose-950 hover:bg-rose-900 text-white font-bold text-xs rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
-          >
-            <Radio className="w-4 h-4 text-rose-400 animate-pulse" />
-            <span>Raise Shortage Alert</span>
-          </button>
-
-          <button
-            onClick={() => setShowDonationModal(true)}
-            className="px-4 py-2.5 bg-rose-800 hover:bg-rose-900 text-white font-bold text-xs rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Record Verified Donation</span>
-          </button>
-        </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {donorNotifications.slice(0, 6).map((n) => (
+              <div
+                key={n._id}
+                className={`p-4 rounded-2xl border text-xs flex items-start justify-between gap-3 ${
+                  n.isRead
+                    ? 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40'
+                    : 'border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center space-x-2">
+                    <span className="font-bold text-slate-900 dark:text-white">{n.title}</span>
+                    {!n.isRead && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold uppercase">
+                        New
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{n.message}</p>
+                </div>
+                {!n.isRead && (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkDonorNotifRead(n._id)}
+                    className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[10px] shrink-0"
+                  >
+                    Mark Reviewed
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
+      )}
 
       {/* Active Shortage Alerts Panel */}
-      {alerts.length > 0 && (
+      {activeSection === 'alerts' && (
+        alerts.length > 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border-2 border-rose-200 dark:border-rose-900/60 shadow-md space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-2">
@@ -230,9 +423,21 @@ export default function BloodBankDashboard() {
             ))}
           </div>
         </div>
+        ) : (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 border border-slate-200 dark:border-slate-800 shadow-sm text-center space-y-2">
+          <Radio className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            No Active Hospital Shortage Broadcasts
+          </h2>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            All hospital blood stocks are currently stable. Use &ldquo;Raise Shortage Alert&rdquo; if an emergency stock shortage occurs.
+          </p>
+        </div>
+        )
       )}
 
       {/* Priority Allocation Queue */}
+      {activeSection === 'requests' && (
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -350,8 +555,10 @@ export default function BloodBankDashboard() {
           </table>
         </div>
       </div>
+      )}
 
       {/* Network Blood Stock Aggregation */}
+      {activeSection === 'inventory' && (
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -379,6 +586,9 @@ export default function BloodBankDashboard() {
               </div>
             );
           })}
+        </div>
+      </div>
+      )}
         </div>
       </div>
 

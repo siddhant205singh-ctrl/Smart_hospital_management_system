@@ -228,6 +228,47 @@ exports.respondToAlert = async (req, res, next) => {
     alert.responseStats = { canDonateCount, unavailableCount };
     await alert.save();
 
+    // Notify hospital alert raiser & blood bank officers when a donor commits
+    if (status === 'can_donate') {
+      const officers = await User.find({
+        role: { $in: ['blood_bank_officer', 'hospital_admin', 'admin'] },
+        status: 'active'
+      }).select('_id role hospitalId');
+
+      const recipientIds = new Set();
+      if (alert.raisedBy) recipientIds.add(String(alert.raisedBy));
+      officers.forEach((u) => {
+        if (!u.hospitalId || String(u.hospitalId) === String(alert.hospitalId?._id || alert.hospitalId)) {
+          recipientIds.add(String(u._id));
+        }
+      });
+
+      const donorName = req.user.name || 'Voluntary Donor';
+      const notifTitle = `🩸 Donor Confirmed for ${alert.bloodGroup} Emergency`;
+      const notifMsg = `${donorName} (${req.user.phone || 'Contact on file'}) confirmed they can donate for ${alert.hospitalId?.name || 'your hospital'} and has been redirected directly to ${alert.contactDesk}.`;
+
+      await Promise.allSettled(
+        Array.from(recipientIds).map((userId) =>
+          Notification.create({
+            userId,
+            type: 'blood_alert_response',
+            title: notifTitle,
+            message: notifMsg,
+            channel: 'in_app',
+            meta: {
+              alertId: alert._id,
+              donorUserId: req.user._id,
+              donorName,
+              donorPhone: req.user.phone || '',
+              bloodGroup: alert.bloodGroup,
+              hospitalId: alert.hospitalId?._id,
+              hospitalName: alert.hospitalId?.name
+            }
+          })
+        )
+      );
+    }
+
     // Push real-time response update to hospital officer
     const io = req.app.get('io');
     if (io) {
@@ -236,6 +277,14 @@ exports.respondToAlert = async (req, res, next) => {
         canDonateCount,
         unavailableCount
       });
+      if (status === 'can_donate') {
+        io.emit('blood_bank:voluntary_donor_offer', {
+          type: 'blood_alert_response',
+          title: `Donor Redirected to ${alert.hospitalId?.name || 'Hospital'}`,
+          message: `${req.user.name} confirmed donation for ${alert.bloodGroup} emergency.`,
+          createdAt: new Date()
+        });
+      }
     }
 
     res.json({

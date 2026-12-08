@@ -7,8 +7,101 @@ const HealthRecord = require('../models/HealthRecord');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const BloodAlert = require('../models/BloodAlert');
+const BloodAlertResponse = require('../models/BloodAlertResponse');
 const Notification = require('../models/Notification');
 const Hospital = require('../models/Hospital');
+
+const DONOR_TO_RECIPIENT_COMPATIBILITY = {
+  'O-': ['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'],
+  'O+': ['O+', 'A+', 'B+', 'AB+'],
+  'A-': ['A-', 'A+', 'AB-', 'AB+'],
+  'A+': ['A+', 'AB+'],
+  'B-': ['B-', 'B+', 'AB-', 'AB+'],
+  'B+': ['B+', 'AB+'],
+  'AB-': ['AB-', 'AB+'],
+  'AB+': ['AB+']
+};
+
+async function findMatchingEmergencyAlert(bloodGroup) {
+  if (!bloodGroup) return null;
+  const compatibleRecipientGroups = DONOR_TO_RECIPIENT_COMPATIBILITY[bloodGroup] || [bloodGroup];
+  const now = new Date();
+
+  const activeAlerts = await BloodAlert.find({
+    status: 'active',
+    expiresAt: { $gt: now },
+    bloodGroup: { $in: compatibleRecipientGroups }
+  })
+    .populate('hospitalId', 'name city address emergencyContact phone')
+    .sort({ createdAt: -1 });
+
+  if (!activeAlerts || activeAlerts.length === 0) return null;
+
+  const urgencyRank = { Critical: 3, High: 2, Normal: 1 };
+  activeAlerts.sort((a, b) => {
+    const exactA = a.bloodGroup === bloodGroup ? 1 : 0;
+    const exactB = b.bloodGroup === bloodGroup ? 1 : 0;
+    const rankDiff = (urgencyRank[b.urgency] || 0) - (urgencyRank[a.urgency] || 0);
+    if (rankDiff !== 0) return rankDiff;
+    return exactB - exactA;
+  });
+
+  return activeAlerts[0];
+}
+
+async function notifyBloodBankAndHospital(req, { title, message, type = 'voluntary_donation_offer', meta = {}, hospitalId = null, extraUserIds = [] }) {
+  const officerQuery = {
+    role: { $in: ['blood_bank_officer', 'admin', 'hospital_admin'] },
+    status: 'active'
+  };
+  const officers = await User.find(officerQuery).select('_id role hospitalId');
+
+  let targetIds = officers
+    .filter((u) => {
+      if (u.role === 'blood_bank_officer') {
+        return !hospitalId || !u.hospitalId || String(u.hospitalId) === String(hospitalId);
+      }
+      if (hospitalId && (u.role === 'hospital_admin' || u.role === 'admin')) {
+        return !u.hospitalId || String(u.hospitalId) === String(hospitalId);
+      }
+      return false;
+    })
+    .map((u) => String(u._id));
+
+  if (targetIds.length === 0) {
+    targetIds = officers.filter((u) => u.role === 'blood_bank_officer').map((u) => String(u._id));
+  }
+
+  for (const uid of extraUserIds) {
+    if (uid && !targetIds.includes(String(uid))) targetIds.push(String(uid));
+  }
+
+  const created = await Promise.allSettled(
+    targetIds.map((userId) =>
+      Notification.create({
+        userId,
+        type,
+        title,
+        message,
+        channel: 'in_app',
+        meta
+      })
+    )
+  );
+
+  const io = req.app.get('io');
+  if (io) {
+    io.emit('blood_bank:voluntary_donor_offer', {
+      type,
+      title,
+      message,
+      meta,
+      createdAt: new Date()
+    });
+  }
+
+  return created.filter((r) => r.status === 'fulfilled').length;
+}
 const { logAudit } = require('../middleware/auditMiddleware');
 
 // Configurable Fast-Track Settings (In-Memory with Admin Override)
@@ -112,7 +205,166 @@ exports.registerDonor = async (req, res, next) => {
       details: { bloodGroup, voluntaryDeclaration: true }
     });
 
-    res.status(201).json({ success: true, donor });
+    const matchingEmergencyAlert = await findMatchingEmergencyAlert(bloodGroup);
+
+    const notifiedBloodBankCount = await notifyBloodBankAndHospital(req, {
+      type: 'voluntary_donation_offer',
+      title: `New Voluntary Blood Donor Registered (${bloodGroup})`,
+      message: `${req.user.name} (${bloodGroup}) volunteered to donate blood from ${donor.preferredCity}. Phone: ${req.user.phone || 'On profile'}.`,
+      hospitalId: matchingEmergencyAlert?.hospitalId?._id || null,
+      meta: {
+        donorId: donor._id,
+        donorUserId: req.user._id,
+        donorName: req.user.name,
+        donorPhone: req.user.phone || '',
+        bloodGroup,
+        preferredCity: donor.preferredCity,
+        redirectedHospitalId: matchingEmergencyAlert?.hospitalId?._id || null,
+        redirectedHospitalName: matchingEmergencyAlert?.hospitalId?.name || null
+      }
+    });
+
+    res.status(201).json({
+      success: true,
+      donor,
+      notifiedBloodBankCount,
+      matchingEmergencyAlert: matchingEmergencyAlert
+        ? {
+            alertId: matchingEmergencyAlert._id,
+            bloodGroup: matchingEmergencyAlert.bloodGroup,
+            component: matchingEmergencyAlert.component,
+            urgency: matchingEmergencyAlert.urgency,
+            unitsNeeded: matchingEmergencyAlert.unitsNeeded,
+            hospitalId: matchingEmergencyAlert.hospitalId?._id,
+            hospitalName: matchingEmergencyAlert.hospitalId?.name,
+            address: matchingEmergencyAlert.hospitalId?.address,
+            city: matchingEmergencyAlert.hospitalId?.city,
+            contactDesk: matchingEmergencyAlert.contactDesk,
+            contactPhone: matchingEmergencyAlert.contactPhone || matchingEmergencyAlert.hospitalId?.emergencyContact
+          }
+        : null
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @route   POST /api/donors/voluntary-offer
+// Patient offers to voluntarily donate blood right now; notifies Blood Bank or redirects to emergency hospital
+exports.submitVoluntaryDonationOffer = async (req, res, next) => {
+  try {
+    const donor = await Donor.findOne({ userId: req.user._id });
+    const bloodGroup = req.body.bloodGroup || donor?.bloodGroup || req.user.patientHealth?.bloodGroup;
+    const preferredCity = req.body.preferredCity || donor?.preferredCity || req.user.cityArea || 'New Delhi';
+    const preferredDate = req.body.preferredDate || new Date().toISOString().split('T')[0];
+    const notes = req.body.notes || '';
+
+    if (!bloodGroup) {
+      return res.status(400).json({ error: 'Please select your blood group before submitting a voluntary donation offer.' });
+    }
+
+    const matchingAlert = await findMatchingEmergencyAlert(bloodGroup);
+
+    if (matchingAlert && matchingAlert.hospitalId) {
+      await BloodAlertResponse.findOneAndUpdate(
+        { alertId: matchingAlert._id, donorId: req.user._id },
+        {
+          status: 'can_donate',
+          suggestedTimeSlot: 'Immediate Emergency Redirect',
+          directionsSent: true,
+          respondedAt: new Date()
+        },
+        { upsert: true, new: true }
+      );
+
+      const canDonateCount = await BloodAlertResponse.countDocuments({
+        alertId: matchingAlert._id,
+        status: 'can_donate'
+      });
+      matchingAlert.responseStats = {
+        ...(matchingAlert.responseStats || {}),
+        canDonateCount
+      };
+      await matchingAlert.save();
+
+      const hospital = matchingAlert.hospitalId;
+      await notifyBloodBankAndHospital(req, {
+        type: 'blood_alert_response',
+        hospitalId: hospital._id,
+        extraUserIds: [matchingAlert.raisedBy],
+        title: `🚨 Emergency Donor Redirected (${bloodGroup})`,
+        message: `${req.user.name} (${bloodGroup}, Phone: ${req.user.phone || 'N/A'}) is coming directly to ${hospital.name} for active ${matchingAlert.urgency} emergency (${matchingAlert.bloodGroup} needed).`,
+        meta: {
+          alertId: matchingAlert._id,
+          donorUserId: req.user._id,
+          donorName: req.user.name,
+          donorPhone: req.user.phone || '',
+          bloodGroup,
+          hospitalId: hospital._id,
+          hospitalName: hospital.name,
+          redirectedDirectly: true
+        }
+      });
+
+      const io = req.app.get('io');
+      if (io) {
+        io.emit('blood_alert:response_update', {
+          alertId: matchingAlert._id,
+          canDonateCount
+        });
+      }
+
+      return res.json({
+        success: true,
+        redirectedToEmergencyHospital: true,
+        message: `Active emergency at ${hospital.name}! Please proceed directly to ${hospital.name} to donate blood.`,
+        emergencyAlert: matchingAlert,
+        directions: {
+          alertId: matchingAlert._id,
+          hospitalId: hospital._id,
+          hospitalName: hospital.name,
+          address: hospital.address || hospital.city,
+          city: hospital.city,
+          desk: matchingAlert.contactDesk,
+          phone: matchingAlert.contactPhone || hospital.emergencyContact,
+          urgency: matchingAlert.urgency,
+          bloodGroupNeeded: matchingAlert.bloodGroup,
+          component: matchingAlert.component
+        }
+      });
+    }
+
+    const notifiedOfficersCount = await notifyBloodBankAndHospital(req, {
+      type: 'voluntary_donation_offer',
+      title: `Voluntary Blood Donation Offer (${bloodGroup})`,
+      message: `${req.user.name} (${bloodGroup}) wants to voluntarily donate blood on ${preferredDate} in ${preferredCity}. Phone: ${req.user.phone || 'See profile'}.${notes ? ` Note: ${notes}` : ''}`,
+      meta: {
+        donorUserId: req.user._id,
+        donorName: req.user.name,
+        donorPhone: req.user.phone || '',
+        bloodGroup,
+        preferredCity,
+        preferredDate,
+        notes
+      }
+    });
+
+    await logAudit({
+      userId: req.user._id,
+      userName: req.user.name,
+      userRole: req.user.role,
+      action: 'VOLUNTARY_BLOOD_OFFER',
+      resourceType: 'Donor',
+      resourceId: donor?._id || req.user._id,
+      details: { bloodGroup, preferredCity, preferredDate, notifiedOfficersCount }
+    });
+
+    return res.json({
+      success: true,
+      redirectedToEmergencyHospital: false,
+      notifiedOfficersCount,
+      message: 'The Blood Bank has been notified of your voluntary donation offer! They will confirm your donation slot shortly.'
+    });
   } catch (error) {
     next(error);
   }

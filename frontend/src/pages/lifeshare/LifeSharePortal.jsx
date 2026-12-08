@@ -22,17 +22,32 @@ import {
   Star,
   Crown,
   Medal,
-  Check
+  Check,
+  MapPin,
+  PhoneCall,
+  Navigation,
+  Siren,
+  BellRing
 } from 'lucide-react';
 
 export default function LifeSharePortal() {
   const { user } = useAuth();
   const [donorData, setDonorData] = useState(null);
+  const [activeAlerts, setActiveAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [showFamilyModal, setShowFamilyModal] = useState(false);
   const [showCertificateModal, setShowCertificateModal] = useState(false);
   const [certificateData, setCertificateData] = useState(null);
+  const [showVoluntaryOfferModal, setShowVoluntaryOfferModal] = useState(false);
+  const [submittingOffer, setSubmittingOffer] = useState(false);
+  const [offerForm, setOfferForm] = useState({
+    bloodGroup: 'O+',
+    preferredCity: 'New Delhi',
+    preferredDate: new Date().toISOString().split('T')[0],
+    notes: ''
+  });
+  const [offerResult, setOfferResult] = useState(null); // { redirectedToEmergencyHospital, message, directions }
 
   // Donor Registration Form
   const [regForm, setRegForm] = useState({
@@ -54,13 +69,23 @@ export default function LifeSharePortal() {
   });
 
   const fetchDonor = () => {
-    if (!user) return;
     setLoading(true);
-    api.get('/donors/me')
-      .then(res => setDonorData(res.data))
-      .catch(err => {
-        console.log('Not registered as donor yet:', err.message);
-        setDonorData(null);
+    Promise.all([
+      user ? api.get('/donors/me').catch(() => null) : Promise.resolve(null),
+      api.get('/blood-alerts/active').catch(() => ({ data: { alerts: [] } }))
+    ])
+      .then(([donorRes, alertRes]) => {
+        if (donorRes?.data) {
+          setDonorData(donorRes.data);
+          setOfferForm(prev => ({
+            ...prev,
+            bloodGroup: donorRes.data.donor?.bloodGroup || prev.bloodGroup,
+            preferredCity: donorRes.data.donor?.preferredCity || prev.preferredCity
+          }));
+        } else {
+          setDonorData(null);
+        }
+        setActiveAlerts(alertRes?.data?.alerts || []);
       })
       .finally(() => setLoading(false));
   };
@@ -76,11 +101,68 @@ export default function LifeSharePortal() {
       return;
     }
     try {
-      await api.post('/donors/register', regForm);
+      const res = await api.post('/donors/register', regForm);
       setShowRegisterModal(false);
       fetchDonor();
+      if (res.data?.matchingEmergencyAlert) {
+        const em = res.data.matchingEmergencyAlert;
+        setOfferResult({
+          redirectedToEmergencyHospital: true,
+          message: `Registered & Blood Bank notified! Active ${em.urgency} emergency at ${em.hospitalName} needs ${em.bloodGroup} blood right now.`,
+          directions: {
+            hospitalName: em.hospitalName,
+            address: em.address || em.city,
+            desk: em.contactDesk,
+            phone: em.contactPhone,
+            urgency: em.urgency,
+            bloodGroupNeeded: em.bloodGroup,
+            component: em.component
+          }
+        });
+      } else {
+        setOfferResult({
+          redirectedToEmergencyHospital: false,
+          message: 'Registered as a Voluntary Donor! The Blood Bank has been notified of your availability.'
+        });
+      }
     } catch (err) {
       alert(err.response?.data?.error || 'Registration failed');
+    }
+  };
+
+  const handleVoluntaryOfferSubmit = async (e) => {
+    e.preventDefault();
+    setSubmittingOffer(true);
+    try {
+      const res = await api.post('/donors/voluntary-offer', offerForm);
+      setShowVoluntaryOfferModal(false);
+      setOfferResult(res.data);
+      fetchDonor();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to submit voluntary donation offer');
+    } finally {
+      setSubmittingOffer(false);
+    }
+  };
+
+  const handleDonateDirectlyAtHospital = async (alertId) => {
+    if (!user) {
+      alert('Please sign in first to confirm direct hospital blood donation.');
+      return;
+    }
+    setSubmittingOffer(true);
+    try {
+      const res = await api.post(`/blood-alerts/${alertId}/respond`, { status: 'can_donate' });
+      setOfferResult({
+        redirectedToEmergencyHospital: true,
+        message: res.data?.message || 'Confirmed! Proceed directly to the hospital blood bank desk below.',
+        directions: res.data?.directions
+      });
+      fetchDonor();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Could not confirm emergency donation.');
+    } finally {
+      setSubmittingOffer(false);
     }
   };
 
@@ -112,7 +194,7 @@ export default function LifeSharePortal() {
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* Hero Header */}
-      <div className="bg-gradient-to-r from-rose-600 via-rose-500 to-teal-600 text-white rounded-3xl p-6 sm:p-10 shadow-xl relative overflow-hidden">
+      <div className="bg-gradient-to-r from-rose-600 via-rose-500 to-teal-600 text-white rounded-3xl p-6 sm:p-10 shadow-xl relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="relative z-10 max-w-2xl space-y-3">
           <div className="flex items-center space-x-2">
             <span className="p-2 bg-white/20 backdrop-blur-md rounded-xl">
@@ -126,10 +208,158 @@ export default function LifeSharePortal() {
             LifeShare: Donate Blood, Save Lives
           </h1>
           <p className="text-xs sm:text-sm text-rose-100 leading-relaxed">
-            A 100% voluntary blood donation system under NBTC guidelines. Donors earn non-monetary recognition badges, downloadable certificates, and qualify their loved ones for Donor Family Fast-Track during clinical emergencies.
+            Offer to donate voluntarily to alert the Blood Bank—and if a hospital has an active emergency matching your blood group, you will be redirected directly to that hospital to donate immediately.
           </p>
         </div>
+
+        {user && (
+          <div className="relative z-10 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowVoluntaryOfferModal(true)}
+              className="px-5 py-3.5 bg-white text-rose-700 hover:bg-rose-50 font-black text-xs sm:text-sm rounded-2xl shadow-xl flex items-center space-x-2 transition"
+            >
+              <BellRing className="w-4 h-4 text-rose-600" />
+              <span>Donate Blood Voluntarily Now</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Redirection / Blood Bank Notification Result Banner */}
+      {offerResult && (
+        <div
+          className={`rounded-3xl p-6 border-2 shadow-lg space-y-4 ${
+            offerResult.redirectedToEmergencyHospital
+              ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-500 text-rose-950 dark:text-rose-100'
+              : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-950 dark:text-emerald-100'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start space-x-3">
+              {offerResult.redirectedToEmergencyHospital ? (
+                <Siren className="w-6 h-6 text-rose-600 shrink-0 mt-0.5 animate-pulse" />
+              ) : (
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <h2 className="font-black text-base sm:text-lg">
+                  {offerResult.redirectedToEmergencyHospital
+                    ? 'Emergency Hospital Redirection — Donate Directly Now'
+                    : 'Blood Bank Notified of Your Voluntary Donation'}
+                </h2>
+                <p className="text-xs sm:text-sm mt-1">{offerResult.message}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOfferResult(null)}
+              className="p-1.5 rounded-lg hover:bg-black/10"
+              aria-label="Close notice"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {offerResult.redirectedToEmergencyHospital && offerResult.directions && (
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center text-xs">
+              <div className="space-y-1">
+                <span className="text-[10px] uppercase font-bold text-rose-600 block">
+                  Proceed Directly To Hospital
+                </span>
+                <p className="text-sm font-black text-slate-900 dark:text-white">
+                  {offerResult.directions.hospitalName}
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 flex items-center space-x-1">
+                  <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                  <span>{offerResult.directions.address || 'Hospital Blood Bank Wing'}</span>
+                </p>
+                <p className="text-slate-600 dark:text-slate-300">
+                  Desk: <strong>{offerResult.directions.desk}</strong>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap sm:justify-end gap-2">
+                {offerResult.directions.phone && (
+                  <a
+                    href={`tel:${offerResult.directions.phone}`}
+                    className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-slate-800 dark:text-white flex items-center space-x-1.5 hover:bg-slate-200"
+                  >
+                    <PhoneCall className="w-4 h-4 text-rose-600" />
+                    <span>{offerResult.directions.phone}</span>
+                  </a>
+                )}
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                    `${offerResult.directions.hospitalName || ''} ${offerResult.directions.address || ''}`.trim()
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center space-x-1.5 shadow"
+                >
+                  <Navigation className="w-4 h-4" />
+                  <span>Get Hospital Directions →</span>
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Active Hospital Emergency Blood Requests (Direct Redirect) */}
+      {activeAlerts.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border-2 border-rose-200 dark:border-rose-900/60 shadow-md space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center space-x-2">
+              <Siren className="w-5 h-5 text-rose-600 animate-pulse" />
+              <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                Urgent Hospital Emergencies ({activeAlerts.length}) — Direct Donation
+              </h2>
+            </div>
+            <span className="text-xs font-semibold text-rose-600">
+              Click below to be redirected directly to the hospital needing blood
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {activeAlerts.map((alt) => (
+              <div
+                key={alt._id}
+                className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/60 dark:bg-rose-950/20 flex flex-col justify-between gap-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-xs font-black">
+                        {alt.bloodGroup}
+                      </span>
+                      <span className="text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300">
+                        {alt.urgency} Emergency
+                      </span>
+                    </div>
+                    <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-1.5">
+                      {alt.hospitalId?.name || 'Partner Hospital'}
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {alt.unitsNeeded} unit(s) of {alt.component} needed • {alt.hospitalId?.address || alt.hospitalId?.city}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={submittingOffer}
+                  onClick={() => handleDonateDirectlyAtHospital(alt._id)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center space-x-1.5 shadow transition"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>Go to {alt.hospitalId?.name || 'Hospital'} &amp; Donate Directly</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {donorData?.donor ? (
         <div className="space-y-8">
@@ -526,6 +756,81 @@ export default function LifeSharePortal() {
                 className="w-full py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-md transition"
               >
                 Confirm Registration
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Voluntary Donation Offer Modal */}
+      {showVoluntaryOfferModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 flex items-center justify-center">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 max-w-md w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="font-bold text-lg">Voluntary Blood Donation</h3>
+              <button type="button" onClick={() => setShowVoluntaryOfferModal(false)}>
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500">
+              We immediately notify the Blood Bank. If a hospital has a matching emergency right now, we will redirect you directly to that hospital.
+            </p>
+
+            <form onSubmit={handleVoluntaryOfferSubmit} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Your Blood Group</label>
+                  <select
+                    value={offerForm.bloodGroup}
+                    onChange={(e) => setOfferForm({ ...offerForm, bloodGroup: e.target.value })}
+                    className="w-full p-2.5 rounded-xl border bg-slate-50 dark:bg-slate-800 font-bold"
+                  >
+                    {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'].map((bg) => (
+                      <option key={bg} value={bg}>{bg}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-semibold block mb-1">Preferred Date</label>
+                  <input
+                    type="date"
+                    min={new Date().toISOString().split('T')[0]}
+                    value={offerForm.preferredDate}
+                    onChange={(e) => setOfferForm({ ...offerForm, preferredDate: e.target.value })}
+                    className="w-full p-2.5 rounded-xl border bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold block mb-1">City / Area</label>
+                <input
+                  type="text"
+                  value={offerForm.preferredCity}
+                  onChange={(e) => setOfferForm({ ...offerForm, preferredCity: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold block mb-1">Note for Blood Bank (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Available any time after 2 PM"
+                  value={offerForm.notes}
+                  onChange={(e) => setOfferForm({ ...offerForm, notes: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingOffer}
+                className="w-full py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-md transition disabled:opacity-60"
+              >
+                {submittingOffer ? 'Checking Emergencies & Notifying...' : 'Notify Blood Bank / Check Emergency Need'}
               </button>
             </form>
           </div>

@@ -2,6 +2,7 @@ import React from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './contexts/AuthContext';
 import Navbar from './components/layout/Navbar';
+import PatientSidebar from './components/layout/PatientSidebar';
 import Footer from './components/layout/Footer';
 import MobileBottomNav from './components/layout/MobileBottomNav';
 import SmartCareChatWidget from './components/chatbot/SmartCareChatWidget';
@@ -41,13 +42,28 @@ export default function App() {
   const { user } = useAuth();
   const isDisplayScreen = location.pathname === '/waiting-room-display';
   const isDoctor = user?.role === 'doctor';
+  const isPatient = user?.role === 'patient';
+  const isAuthPage = [
+    '/login',
+    '/register',
+    '/verify-email',
+    '/account-status',
+    '/forgot-password',
+    '/complete-profile',
+    '/link-google',
+    '/auth/google/callback',
+  ].some((p) => location.pathname.startsWith(p));
+  const showPatientSidebar = isPatient && !isDisplayScreen && !isAuthPage;
   const doctorGuard = (el) => (isDoctor ? <Navigate to="/doctor-console" replace /> : el);
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans selection:bg-teal-500 selection:text-white">
       {!isDisplayScreen && <Navbar />}
 
-      <main className="flex-1 pb-16 md:pb-0">
+      <div className="flex-1 flex flex-col lg:flex-row">
+        {showPatientSidebar && <PatientSidebar />}
+
+        <main className="flex-1 min-w-0 pb-16 md:pb-0">
         <Routes>
           <Route path="/" element={doctorGuard(<LandingPage />)} />
           <Route path="/login" element={<LoginPage />} />
@@ -88,7 +104,8 @@ export default function App() {
 
           <Route path="*" element={<Navigate to={isDoctor ? '/doctor-console' : '/'} replace />} />
         </Routes>
-      </main>
+        </main>
+      </div>
 
       {!isDisplayScreen && !isDoctor && <SmartCareChatWidget />}
       {!isDisplayScreen && <Footer />}

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
   registerDonor,
+  submitVoluntaryDonationOffer,
   getMyDonorProfile,
   getDonorCertificate,
   recordVerifiedDonation,
@@ -21,6 +22,7 @@ const { authorize } = require('../middleware/roleMiddleware');
 
 // Donors Registry & Certificate
 router.post('/donors/register', protect, registerDonor);
+router.post('/donors/voluntary-offer', protect, submitVoluntaryDonationOffer);
 router.get('/donors/me', protect, getMyDonorProfile);
 router.get('/donors/certificate', protect, getDonorCertificate);
 

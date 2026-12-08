@@ -43,6 +43,9 @@ export default function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const isDoctor = user?.role === 'doctor';
+  const isPatient = user?.role === 'patient';
+  const isBloodOfficer = user?.role === 'blood_bank_officer';
+  const isAdminUser = ['admin', 'hospital_admin', 'super_admin', 'receptionist', 'hospital'].includes(user?.role);
 
   useEffect(() => {
     if (user) {
@@ -76,13 +79,14 @@ export default function Navbar() {
     <>
       <header className="sticky top-0 z-40 w-full border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 shadow-sm">
       {/* Main Navbar */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between">
+      <div className={`${isPatient ? 'w-full' : 'max-w-7xl mx-auto'} px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4`}>
         {/* Brand Logo */}
         <Link to={isDoctor ? '/doctor-console' : '/'} className="flex items-center group shrink-0">
           <BrandLogo sizeClass="h-9 sm:h-11" className="group-hover:scale-[1.02] transition-transform" />
         </Link>
 
         {/* Center Nav Links (Desktop) */}
+        {!isPatient && !isBloodOfficer && (
         <nav className="hidden md:flex items-center space-x-1 text-sm font-medium text-slate-600 dark:text-slate-300">
           {isDoctor ? (
             <>
@@ -97,32 +101,24 @@ export default function Navbar() {
             </>
           ) : (
             <>
-              <Link to="/doctors" className="px-3 py-2 rounded-lg hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
-                {t('nav.doctors')}
-              </Link>
-              <Link to="/lifeshare" className="px-3 py-2 rounded-lg hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition flex items-center space-x-1">
-                <Droplet className="w-4 h-4 text-rose-500 fill-rose-500" />
-                <span>{t('nav.lifeShare')}</span>
-              </Link>
-              <Link to="/blood-availability" className="px-3 py-2 rounded-lg hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
-                {t('nav.bloodBank')}
-              </Link>
+              {!isAdminUser && !isPatient && !isBloodOfficer && (
+                <Link to="/doctors" className="px-3 py-2 rounded-lg hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
+                  {t('nav.doctors')}
+                </Link>
+              )}
+              {!isPatient && (
+                <Link to="/lifeshare" className="px-3 py-2 rounded-lg hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition flex items-center space-x-1">
+                  <Droplet className="w-4 h-4 text-rose-500 fill-rose-500" />
+                  <span>{t('nav.lifeShare')}</span>
+                </Link>
+              )}
+              {!isPatient && (
+                <Link to="/blood-availability" className="px-3 py-2 rounded-lg hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
+                  {t('nav.bloodBank')}
+                </Link>
+              )}
               {user && (
                 <>
-                  {user.role === 'patient' && (
-                    <>
-                      <Link to="/my-queue" className="px-3 py-2 rounded-lg text-teal-600 font-semibold hover:bg-teal-50 dark:hover:bg-teal-950/40 transition flex items-center space-x-1">
-                        <Clock className="w-4 h-4" />
-                        <span>{t('nav.myQueue')}</span>
-                      </Link>
-                      <Link to="/health-timeline" className="px-3 py-2 rounded-lg hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
-                        {t('nav.timeline')}
-                      </Link>
-                      <Link to="/consent" className="px-3 py-2 rounded-lg hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
-                        {t('nav.consent')}
-                      </Link>
-                    </>
-                  )}
                   {(user.role === 'admin' || user.role === 'hospital_admin' || user.role === 'receptionist' || user.role === 'hospital') && (
                     <Link to="/hospital-dashboard" className="px-3 py-2 rounded-lg font-semibold text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition">
                       {t('nav.hospitalCommand')}
@@ -138,28 +134,31 @@ export default function Navbar() {
                       {t('nav.bloodBankConsole')}
                     </Link>
                   )}
-                  <Link to="/ai-assistant" className="px-3 py-2 rounded-lg font-semibold text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition flex items-center space-x-1">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                    <span>AI Clinical Bot</span>
-                  </Link>
+                  {!isAdminUser && !isPatient && !isBloodOfficer && (
+                    <Link to="/ai-assistant" className="px-3 py-2 rounded-lg font-semibold text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition flex items-center space-x-1">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                      <span>AI Clinical Bot</span>
+                    </Link>
+                  )}
                 </>
               )}
             </>
           )}
         </nav>
+        )}
 
         {/* Right Tools & Profile */}
-        <div className="flex items-center space-x-1 sm:space-x-2">
-          {/* Emergency Intake Button (hidden for doctors) */}
-          {!isDoctor && (
+        <div className="flex items-center space-x-1 sm:space-x-2 ml-auto">
+          {/* Emergency Intake Button (hidden for doctors, admins, and blood bank officers) */}
+          {!isDoctor && !isAdminUser && !isBloodOfficer && (
             <button
               type="button"
               onClick={() => setShowEmergencyModal(true)}
-              className="px-2.5 sm:px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-md shadow-rose-600/30 flex items-center space-x-1 transition flex-shrink-0 animate-pulse"
+              className="min-h-[42px] px-4 sm:px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-2xl font-extrabold text-sm shadow-lg shadow-rose-600/30 flex items-center space-x-2 transition flex-shrink-0"
               title={t('nav.emergencyTitle')}
             >
-              <ShieldAlert className="w-4 h-4" />
-              <span className="hidden xs:inline">{t('nav.emergency')}</span>
+              <ShieldAlert className="w-5 h-5 shrink-0" />
+              <span>{t('nav.emergency') || 'Emergency'}</span>
             </button>
           )}
 
@@ -247,6 +246,22 @@ export default function Navbar() {
 
           {/* User Profile / Auth State (Desktop) */}
           {user ? (
+            isPatient ? (
+              <Link
+                to="/my-profile"
+                className="hidden md:flex items-center space-x-2 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition shrink-0"
+              >
+                <img
+                  src={user.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.name)}&background=0d9488&color=fff`}
+                  alt={user.name}
+                  className="w-8 h-8 rounded-full object-cover border border-teal-400"
+                />
+                <div className="text-left text-xs leading-tight">
+                  <span className="font-semibold text-slate-800 dark:text-slate-100 block">{user.name}</span>
+                  <span className="text-[10px] capitalize text-teal-600 dark:text-teal-400 font-semibold">{user.role}</span>
+                </div>
+              </Link>
+            ) : (
             <div className="relative hidden md:block">
               <button
                 onClick={() => setShowUserMenu(!showUserMenu)}
@@ -309,6 +324,7 @@ export default function Navbar() {
                 </div>
               )}
             </div>
+            )
           ) : (
             <div className="hidden md:flex items-center space-x-2">
               <Link
@@ -414,61 +430,67 @@ export default function Navbar() {
               </>
             ) : (
               <>
-                <Link
-                  to="/doctors"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                >
-                  <Stethoscope className="w-4 h-4 text-teal-600" />
-                  <span>{t('nav.doctors')}</span>
-                </Link>
+                {!isAdminUser && !isPatient && !isBloodOfficer && (
+                  <Link
+                    to="/doctors"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  >
+                    <Stethoscope className="w-4 h-4 text-teal-600" />
+                    <span>{t('nav.doctors')}</span>
+                  </Link>
+                )}
 
-                <Link
-                  to="/my-queue"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition text-teal-600 font-bold"
-                >
-                  <Clock className="w-4 h-4" />
-                  <span>{t('nav.myQueue')}</span>
-                </Link>
+                {!isPatient && !isBloodOfficer && (
+                  <>
+                    <Link
+                      to="/my-queue"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition text-teal-600 font-bold"
+                    >
+                      <Clock className="w-4 h-4" />
+                      <span>{t('nav.myQueue')}</span>
+                    </Link>
 
-                <Link
-                  to="/lifeshare"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition text-rose-600"
-                >
-                  <Droplet className="w-4 h-4 fill-rose-500" />
-                  <span>{t('nav.lifeShare')}</span>
-                </Link>
+                    <Link
+                      to="/lifeshare"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition text-rose-600"
+                    >
+                      <Droplet className="w-4 h-4 fill-rose-500" />
+                      <span>{t('nav.lifeShare')}</span>
+                    </Link>
 
-                <Link
-                  to="/blood-availability"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                >
-                  <Building2 className="w-4 h-4 text-teal-600" />
-                  <span>{t('nav.bloodBank')}</span>
-                </Link>
+                    <Link
+                      to="/blood-availability"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      <Building2 className="w-4 h-4 text-teal-600" />
+                      <span>{t('nav.bloodBank')}</span>
+                    </Link>
 
-                <Link
-                  to="/health-timeline"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                >
-                  <FileText className="w-4 h-4 text-cyan-600" />
-                  <span>{t('nav.timeline')}</span>
-                </Link>
+                    <Link
+                      to="/health-timeline"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      <FileText className="w-4 h-4 text-cyan-600" />
+                      <span>{t('nav.timeline')}</span>
+                    </Link>
 
-                <Link
-                  to="/consent"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                >
-                  <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                  <span>{t('nav.consent')}</span>
-                </Link>
+                    <Link
+                      to="/consent"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center space-x-2.5 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                      <span>{t('nav.consent')}</span>
+                    </Link>
+                  </>
+                )}
 
-                {user && (
+                {user && !isPatient && (
                   <Link
                     to="/my-profile"
                     onClick={() => setMobileMenuOpen(false)}

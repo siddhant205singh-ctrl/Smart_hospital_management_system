@@ -30,7 +30,9 @@ import {
   Trash2,
   X,
   Shield,
-  Eye
+  Eye,
+  MapPin,
+  Navigation
 } from 'lucide-react';
 import EmergencyIntakeModal from '../../components/emergency/EmergencyIntakeModal';
 
@@ -43,6 +45,7 @@ export default function PatientDashboard() {
   const [matchingAlerts, setMatchingAlerts] = useState([]);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const [respondingAlertId, setRespondingAlertId] = useState(null);
+  const [hospitalRedirectModal, setHospitalRedirectModal] = useState(null);
   const [loading, setLoading] = useState(true);
   const [cancellingId, setCancellingId] = useState(null);
 
@@ -197,9 +200,12 @@ export default function PatientDashboard() {
     setRespondingAlertId(alertId);
     try {
       const res = await api.post(`/blood-alerts/${alertId}/respond`, { status });
-      alert(res.data.message);
-      // Remove or mark answered
       setMatchingAlerts(prev => prev.filter(a => a._id !== alertId));
+      if (status === 'can_donate' && res.data?.directions) {
+        setHospitalRedirectModal(res.data.directions);
+      } else {
+        alert(res.data.message);
+      }
     } catch (err) {
       alert(err.response?.data?.error || 'Failed to submit alert response');
     } finally {
@@ -901,6 +907,66 @@ export default function PatientDashboard() {
                   </span>
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Direct Hospital Blood Donation Pass Modal */}
+      {hospitalRedirectModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 flex items-center justify-center">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 max-w-md w-full border-2 border-rose-500 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold uppercase">
+                  Emergency Direct Donation Pass
+                </span>
+                <h3 className="text-lg font-black text-slate-900 dark:text-white mt-2">
+                  Proceed to {hospitalRedirectModal.hospitalName}
+                </h3>
+              </div>
+              <button type="button" onClick={() => setHospitalRedirectModal(null)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2 text-xs">
+              <p className="flex items-start space-x-2 text-slate-700 dark:text-slate-200">
+                <MapPin className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{hospitalRedirectModal.address || 'Hospital Emergency Blood Bank Wing'}</span>
+              </p>
+              <p className="text-slate-700 dark:text-slate-200">
+                <strong>Report to Desk:</strong> {hospitalRedirectModal.desk}
+              </p>
+              {hospitalRedirectModal.phone && (
+                <p className="text-slate-700 dark:text-slate-200">
+                  <strong>Direct Helpline:</strong>{' '}
+                  <a href={`tel:${hospitalRedirectModal.phone}`} className="font-bold text-rose-700 dark:text-rose-300 hover:underline">
+                    {hospitalRedirectModal.phone}
+                  </a>
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                  `${hospitalRedirectModal.hospitalName || ''} ${hospitalRedirectModal.address || ''}`.trim()
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center space-x-1.5 shadow"
+              >
+                <Navigation className="w-4 h-4" />
+                <span>Open Hospital Directions</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setHospitalRedirectModal(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-xs"
+              >
+                Done
+              </button>
             </div>
           </div>
         </div>

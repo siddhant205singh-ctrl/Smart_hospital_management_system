@@ -40,6 +40,7 @@ import {
 } from 'recharts';
 
 export default function AdminDashboard() {
+  const [activeSection, setActiveSection] = useState('overview');
   const [overview, setOverview] = useState(null);
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -507,27 +508,91 @@ export default function AdminDashboard() {
     return <div className="p-8 text-center text-xs text-slate-400">Loading Hospital Command Center...</div>;
   }
 
+  const sidebarSections = [
+    { id: 'overview', label: 'Overview & Analytics', icon: Activity },
+    { id: 'walkin', label: 'Walk-in OPD Desk', icon: Plus },
+    { id: 'approvals', label: 'Staff & Doctor Approvals', icon: UserCheck },
+    { id: 'blood', label: 'Blood Requests', icon: Droplet, count: bloodRequests.length },
+    { id: 'fasttrack', label: 'Fast-Track Policy', icon: Zap },
+    { id: 'audit', label: 'Break-Glass Audit', icon: ShieldCheck, count: breakGlassLogs.length }
+  ];
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center space-x-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 radar-live"></span>
-            <span className="text-xs font-bold uppercase text-teal-600">Hospital Central Command</span>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* Left Sidebar Navigation Menu */}
+        <aside className="w-full lg:w-64 shrink-0 lg:sticky lg:top-20 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm p-3 sm:p-4 space-y-3">
+          <div className="px-2 pt-1 pb-2 border-b border-slate-100 dark:border-slate-800 hidden lg:block">
+            <div className="flex items-center space-x-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 radar-live"></span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
+                Hospital Command
+              </span>
+            </div>
+            <h2 className="text-sm font-black text-slate-900 dark:text-white mt-1">
+              Admin Menu
+            </h2>
           </div>
-          <h1 className="text-3xl font-black text-slate-900 dark:text-white mt-1">
-            Real-Time Hospital & Queue Overview
-          </h1>
-        </div>
 
-        <div className="flex items-center space-x-2 text-xs">
-          <span className="px-3 py-1.5 bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200 rounded-xl font-bold border border-teal-200 dark:border-teal-800">
-            Average Wait: 19 mins (72% Lower)
-          </span>
-        </div>
-      </div>
+          <nav aria-label="Hospital Admin sections" className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0">
+            {sidebarSections.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-xs font-bold whitespace-nowrap transition text-left w-auto lg:w-full ${
+                    isActive
+                      ? 'bg-teal-600 text-white shadow-md shadow-teal-600/20'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="flex items-center space-x-2.5">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {typeof item.count === 'number' && item.count > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
 
+        {/* Right Content Workspace */}
+        <div className="flex-1 min-w-0 w-full space-y-6">
+          {/* Top Header */}
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm">
+            <div>
+              <div className="flex items-center space-x-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 radar-live"></span>
+                <span className="text-xs font-bold uppercase text-teal-600">Hospital Central Command</span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-1">
+                {sidebarSections.find(s => s.id === activeSection)?.label || 'Hospital Overview'}
+              </h1>
+            </div>
+
+            <div className="flex items-center space-x-2 text-xs">
+              <span className="px-3 py-1.5 bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200 rounded-xl font-bold border border-teal-200 dark:border-teal-800">
+                Average Wait: 19 mins (72% Lower)
+              </span>
+            </div>
+          </div>
+
+      {activeSection === 'overview' && (
+        <div className="space-y-6">
       {/* KPI Stats Row */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
         <div className="p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -659,8 +724,12 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {/* Operations Row: Receptionist Walk-in Token Creator + Donor Family Fast-Track Governance */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {/* Operations Section: Walk-in Token Creator / Fast-Track Governance */}
+        </div>
+      )}
+
+      {activeSection === 'walkin' && (
+      <div className="space-y-6">
         {/* Rapid Walk-in Generator */}
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
@@ -865,6 +934,11 @@ export default function AdminDashboard() {
           </form>
         </div>
 
+      </div>
+      )}
+
+      {activeSection === 'fasttrack' && (
+      <div className="space-y-6">
         {/* Donor Family Fast-Track Policy & Governance Console */}
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
@@ -981,8 +1055,10 @@ export default function AdminDashboard() {
           </form>
         </div>
       </div>
+      )}
 
-      {/* Break-Glass Governance Audit Logs */}
+      {activeSection === 'audit' && (
+      /* Break-Glass Governance Audit Logs */
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -1057,8 +1133,10 @@ export default function AdminDashboard() {
           </table>
         </div>
       </div>
+      )}
 
-      {/* Hospital Blood Stock & Emergency Requests Module */}
+      {activeSection === 'blood' && (
+      /* Hospital Blood Stock & Emergency Requests Module */
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div>
@@ -1157,10 +1235,15 @@ export default function AdminDashboard() {
           </table>
         </div>
       </div>
+      )}
 
-      {/* Staff Credentialing & Medical Council Verification Desk */}
+      {activeSection === 'approvals' && (
+      /* Staff Credentialing & Medical Council Verification Desk */
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm">
         <StaffCredentialingDesk />
+      </div>
+      )}
+        </div>
       </div>
 
       {/* Hospital Blood Request Modal with Auto Voluntary Donation Check */}
