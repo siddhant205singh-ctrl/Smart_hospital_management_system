@@ -23,6 +23,7 @@ import {
   Globe,
   Trash2,
   ChevronRight,
+  Maximize2,
   ShieldAlert,
   Paperclip,
   FileText,
@@ -578,25 +579,35 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
   return (
     <div className={`flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden ${isWidget ? 'h-[78vh] sm:h-[620px] max-h-[660px] rounded-3xl' : 'h-[calc(100vh-6.5rem)] rounded-3xl'}`}>
       {/* Header */}
-      <div className="px-4 py-3 bg-gradient-to-r from-teal-700 via-teal-800 to-cyan-800 text-white flex items-center justify-between shadow-md">
-        <div className="flex items-center space-x-2.5">
-          <div className="w-9 h-9 rounded-2xl bg-white/20 flex items-center justify-center shadow-inner">
-            <Bot className="w-5 h-5 text-teal-100" />
+      <div className="px-4 py-3 bg-gradient-to-r from-teal-700 via-teal-800 to-cyan-800 text-white flex items-center justify-between gap-2 shadow-sm">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <div className="relative w-9 h-9 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+            <Bot className="w-5 h-5 text-teal-50" />
+            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-teal-800" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center space-x-2">
-              <h3 className="font-bold text-xs sm:text-sm">HealthMS AI</h3>
-              <span className="text-[10px] bg-amber-400/30 text-amber-200 px-1.5 py-0.2 rounded font-semibold border border-amber-400/30">
-                Clinical AI
-              </span>
+              <h3 className="font-bold text-sm tracking-tight truncate">HealthMS AI</h3>
+              {user && (
+                <span
+                  className={`hidden sm:inline-block text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                    healthDataActive
+                      ? 'bg-emerald-400/20 text-emerald-100'
+                      : 'bg-white/15 text-teal-100'
+                  }`}
+                  title={healthDataActive ? 'Personalized using your profile & health timeline' : 'General mode (health data sharing off)'}
+                >
+                  {healthDataActive ? 'Personalized' : 'General'}
+                </span>
+              )}
             </div>
-            <p className="text-[10px] text-teal-100">
-              General Q&A • Clinical Triage • Doctor Navigation
+            <p className="text-[11px] text-teal-100/85 truncate">
+              {userLocation ? `Near ${userLocation.label}` : 'Clinical Triage & Care Assistant'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center space-x-1.5">
+        <div className="flex items-center space-x-1 shrink-0">
           {/* Location Pin Toggle */}
           <button
             type="button"
@@ -608,37 +619,41 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
               }
             }}
             disabled={detectingLocation}
-            className={`px-2 py-1 rounded-lg text-[10px] font-bold transition flex items-center space-x-1 ${
+            className={`p-1.5 rounded-xl transition flex items-center space-x-1 ${
               userLocation
-                ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-300/40'
-                : 'bg-white/10 hover:bg-white/20 text-teal-100'
+                ? 'bg-emerald-500/30 text-emerald-100 ring-1 ring-emerald-300/40'
+                : 'bg-white/10 hover:bg-white/20 text-teal-100 hover:text-white'
             }`}
             title={userLocation ? `Location active: ${userLocation.label}. Click to clear.` : 'Share current GPS location'}
           >
             {detectingLocation ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <MapPin className="w-3 h-3" />
+              <MapPin className="w-4 h-4" />
             )}
-            <span className="hidden sm:inline max-w-[95px] truncate">
-              {userLocation ? userLocation.label : 'Location'}
-            </span>
+            {!isWidget && userLocation && (
+              <span className="hidden md:inline text-[11px] font-semibold max-w-[110px] truncate pr-1">
+                {userLocation.label}
+              </span>
+            )}
           </button>
 
           {/* Language Toggle */}
           <button
+            type="button"
             onClick={() => setChatLanguage(prev => prev === 'en' ? 'hi' : (prev === 'hi' ? 'hinglish' : 'en'))}
-            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-teal-100 text-[11px] font-bold transition flex items-center space-x-1"
-            title="Toggle Language (English / Hindi / Hinglish)"
+            className="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-teal-100 hover:text-white text-[11px] font-bold transition flex items-center space-x-1"
+            title="Switch language (English / Hindi / Hinglish)"
           >
             <Globe className="w-3.5 h-3.5" />
-            <span className="uppercase">{chatLanguage}</span>
+            <span className="uppercase">{chatLanguage === 'hinglish' ? 'HI-EN' : chatLanguage}</span>
           </button>
 
           {/* New Chat Button */}
           <button
+            type="button"
             onClick={startNewChat}
-            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-teal-100 hover:text-white transition"
+            className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-teal-100 hover:text-white transition"
             title="Start New Chat"
           >
             <Plus className="w-4 h-4" />
@@ -646,19 +661,21 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
 
           {isWidget && onMaximize && (
             <button
+              type="button"
               onClick={onMaximize}
-              className="p-1.5 rounded-lg hover:bg-white/20 text-teal-100 hover:text-white transition"
-              title="Full Screen Mode"
+              className="p-1.5 rounded-xl hover:bg-white/20 text-teal-100 hover:text-white transition"
+              title="Open Full Screen"
             >
-              <ChevronRight className="w-4 h-4" />
+              <Maximize2 className="w-4 h-4" />
             </button>
           )}
 
           {isWidget && onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-white/20 text-teal-100 hover:text-white transition"
-              title="Close Widget"
+              className="p-1.5 rounded-xl hover:bg-white/20 text-teal-100 hover:text-white transition"
+              title="Close Chat"
             >
               <X className="w-4 h-4" />
             </button>
@@ -668,44 +685,19 @@ export default function AssistantChatView({ isWidget = false, onClose = null, on
 
       {/* One-time Privacy Notice Banner */}
       {showPrivacyNotice && user && (
-        <div className="px-3.5 py-2.5 bg-cyan-50 dark:bg-cyan-950/70 border-b border-cyan-200 dark:border-cyan-800 text-xs text-cyan-950 dark:text-cyan-200 flex items-center justify-between gap-2 animate-in fade-in">
-          <div className="flex items-start space-x-2">
-            <ShieldCheck className="w-4 h-4 text-cyan-600 dark:text-cyan-400 mt-0.5 flex-shrink-0" />
-            <span className="text-[11px] leading-tight">
-              HealthMS AI can use your profile and health timeline to personalize help. You can turn this off anytime in <strong>Profile Settings</strong>.
+        <div className="px-3.5 py-2 bg-cyan-50 dark:bg-cyan-950/70 border-b border-cyan-200 dark:border-cyan-800 text-xs text-cyan-950 dark:text-cyan-200 flex items-center justify-between gap-2 animate-in fade-in">
+          <div className="flex items-center space-x-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+            <span className="text-[11px] leading-snug truncate sm:whitespace-normal">
+              HealthMS AI uses your profile &amp; timeline for personalized help (adjustable in <strong>Profile Settings</strong>).
             </span>
           </div>
           <button
+            type="button"
             onClick={dismissPrivacyNotice}
-            className="px-2 py-1 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-[10px] font-bold transition flex-shrink-0"
+            className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-[10px] font-bold transition shrink-0"
           >
-            Understood
-          </button>
-        </div>
-      )}
-
-      {/* Health Data Sharing Active Badge */}
-      {user && (
-        <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 text-[11px] flex items-center justify-between">
-          <div className="flex items-center space-x-1.5 text-slate-700 dark:text-slate-300">
-            <User className="w-3.5 h-3.5 text-teal-600" />
-            <span className="font-bold">{user.name}</span>
-            {healthDataActive ? (
-              <span className="px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-medium text-[10px]">
-                Health Data Active
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-medium text-[10px]">
-                General Mode (Privacy Off)
-              </span>
-            )}
-          </div>
-          <button
-            onClick={() => navigate('/emergency')}
-            className="flex items-center space-x-1 text-[10px] font-bold text-rose-600 hover:text-rose-700 bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-900"
-          >
-            <ShieldAlert className="w-3 h-3 text-rose-600" />
-            <span>Emergency 112/108</span>
+            Got it
           </button>
         </div>
       )}
