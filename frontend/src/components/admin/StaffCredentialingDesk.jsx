@@ -183,6 +183,11 @@ export default function StaffCredentialingDesk({ roleFilter = null }) {
                             </span>
                           )
                         )}
+                        {isOfficer && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">
+                            Super Admin Approval{req.hospitalId?.name ? ` • ${req.hospitalId.name}` : ''}
+                          </span>
+                        )}
                       </div>
                       <span className="text-xs text-slate-500">{applicant?.email} • {applicant?.phone}</span>
                     </div>

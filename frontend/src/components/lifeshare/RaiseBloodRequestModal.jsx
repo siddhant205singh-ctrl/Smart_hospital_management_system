@@ -56,12 +56,14 @@ export default function RaiseBloodRequestModal({ isOpen, onClose, onSuccess, def
     }
   }, [isOpen, defaultHospitalId]);
 
-  // Live Inventory Stock Check
+  // Live Inventory Stock Check for selected hospital
   useEffect(() => {
     if (!isOpen || !formData.bloodGroup || !formData.component) return;
 
     setCheckingStock(true);
-    api.get('/blood-inventory/public')
+    api.get('/blood-inventory/public', {
+      params: formData.hospitalId ? { hospitalId: formData.hospitalId } : {}
+    })
       .then(res => {
         const bgData = res.data?.bloodGroups?.[formData.bloodGroup];
         if (bgData && bgData.components) {
@@ -162,7 +164,7 @@ export default function RaiseBloodRequestModal({ isOpen, onClose, onSuccess, def
               </div>
             ) : (
               <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-900 text-left text-xs text-emerald-800 dark:text-emerald-200">
-                ✅ Stock was verified. <strong>{resultData.inventoryCheck?.availableUnits} units</strong> are ready in the blood bank for cross-matching and unit allocation.
+                ✅ Reserved <strong>{resultData.inventoryCheck?.reservedUnitsCount ?? resultData.bloodRequest?.unitsAllocated ?? 0} unit(s)</strong> from hospital blood stock ({resultData.inventoryCheck?.remainingAvailable ?? 0} remaining available). Ready for cross-matching and dispatch.
               </div>
             )}
 

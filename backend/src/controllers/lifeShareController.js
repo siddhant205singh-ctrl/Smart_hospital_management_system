@@ -104,6 +104,173 @@ async function notifyBloodBankAndHospital(req, { title, message, type = 'volunta
 }
 const { logAudit } = require('../middleware/auditMiddleware');
 
+const DEFAULT_LOW_STOCK_THRESHOLD = 3;
+
+function getComponentShelfLifeDays(component) {
+  if (component === 'Platelets') return 5;
+  if (component === 'Fresh Frozen Plasma (FFP)' || component === 'Cryoprecipitate') return 365;
+  if (component === 'Whole Blood') return 35;
+  return 42;
+}
+
+async function resolveTargetHospital(req, providedHospitalId) {
+  let targetHospitalId = providedHospitalId || req.user?.hospitalId;
+  if (!targetHospitalId) {
+    const defaultHosp = await Hospital.findOne();
+    targetHospitalId = defaultHosp?._id;
+  }
+  const hospitalDoc = targetHospitalId ? await Hospital.findById(targetHospitalId) : null;
+  return {
+    hospitalId: hospitalDoc?._id || targetHospitalId,
+    hospitalDoc
+  };
+}
+
+function emitInventoryUpdated(req, payload) {
+  const io = req.app?.get('io');
+  if (io) {
+    io.emit('blood:inventory_updated', {
+      ...payload,
+      updatedAt: new Date()
+    });
+  }
+}
+
+async function triggerAutoShortageAlert({
+  req,
+  hospitalDoc,
+  hospitalId,
+  bloodGroup,
+  component = 'Packed Red Blood Cells (PRBC)',
+  availableUnits = 0,
+  deficitUnits = 0,
+  minThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
+  urgency = 'High',
+  includeCompatible = false,
+  reason = ''
+}) {
+  const threshold = Math.max(1, Number(minThreshold) || DEFAULT_LOW_STOCK_THRESHOLD);
+  const replenishGap = Math.max(threshold - availableUnits, 1);
+  const unitsNeeded = Math.max(Number(deficitUnits) || 0, replenishGap, 1);
+
+  const targetGroups = (includeCompatible || urgency === 'Critical')
+    ? (COMPATIBLE_DONORS_MAP[bloodGroup] || [bloodGroup])
+    : [bloodGroup];
+
+  const matchedUsers = await User.find({
+    'patientHealth.bloodGroup': { $in: targetGroups },
+    'donorSettings.willingToDonate': { $ne: false },
+    'notificationPreferences.types.bloodAlerts': { $ne: false }
+  }).select('_id name preferredLanguage');
+
+  const matchedDonorsCount = matchedUsers.length;
+  const hospitalName = hospitalDoc?.name || 'HealthMS Hospital';
+
+  let alert = await BloodAlert.findOne({
+    hospitalId,
+    bloodGroup,
+    component,
+    status: 'active',
+    expiresAt: { $gt: new Date() }
+  }).sort({ createdAt: -1 });
+
+  let created = false;
+  if (alert) {
+    if (alert.unitsNeeded < unitsNeeded) {
+      alert.unitsNeeded = unitsNeeded;
+      await alert.save();
+    }
+    return { alert, created, matchedDonorsCount };
+  }
+
+  alert = await BloodAlert.create({
+    hospitalId,
+    raisedBy: req.user._id,
+    bloodGroup,
+    component,
+    unitsNeeded,
+    urgency,
+    matchingMode: (includeCompatible || urgency === 'Critical') ? 'include_compatible' : 'exact_match',
+    contactDesk: `${hospitalName} Blood Bank Emergency Desk`,
+    contactPhone: hospitalDoc?.emergencyPhone || hospitalDoc?.phone || req.user?.phone || '+91-11-26925858',
+    radiusKm: 25,
+    expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+    status: 'active',
+    matchedUsersCount: matchedDonorsCount,
+    autoTriggerSuggested: true
+  });
+  created = true;
+
+  await Promise.allSettled(
+    matchedUsers.map((u) => {
+      const isHi = u.preferredLanguage === 'hi';
+      const notifTitle = isHi
+        ? `🚨 तत्काल रक्तदान की आवश्यकता: ${bloodGroup}`
+        : `🚨 URGENT Voluntary Blood Needed: ${bloodGroup} (${unitsNeeded} units)`;
+      const notifMsg = isHi
+        ? `${hospitalName} में ${bloodGroup} रक्त की कमी है (${availableUnits} यूनिट उपलब्ध)। कृपया स्वेच्छा से रक्तदान करें।`
+        : `${hospitalName} is running low on ${bloodGroup} ${component} (${availableUnits} units remaining). ${reason || 'Please step forward for voluntary unpaid blood donation!'}`;
+
+      return Notification.create({
+        userId: u._id,
+        type: 'blood_shortage_alert',
+        title: notifTitle,
+        message: notifMsg,
+        channel: 'in_app',
+        meta: {
+          alertId: alert._id,
+          bloodGroup,
+          component,
+          unitsNeeded,
+          hospitalName
+        }
+      });
+    })
+  );
+
+  await notifyBloodBankAndHospital(req, {
+    type: 'blood_urgent_need',
+    hospitalId,
+    title: `⚠️ Auto Shortage Request: ${bloodGroup} ${component} (${availableUnits} units left)`,
+    message: `${hospitalName} stock for ${bloodGroup} ${component} fell to ${availableUnits} units (threshold ${threshold}). Shortage request for ${unitsNeeded} units raised automatically.`,
+    meta: {
+      alertId: alert._id,
+      hospitalId,
+      hospitalName,
+      bloodGroup,
+      component,
+      availableUnits,
+      unitsNeeded
+    }
+  });
+
+  const io = req.app?.get('io');
+  if (io) {
+    io.emit('blood:shortage_voluntary_alert', {
+      alertId: alert._id,
+      hospitalName,
+      bloodGroup,
+      component,
+      unitsNeeded,
+      urgency: alert.urgency,
+      availableUnits
+    });
+    io.emit('blood_alert:broadcast', {
+      alertId: alert._id,
+      bloodGroup,
+      component,
+      urgency: alert.urgency,
+      unitsNeeded,
+      targetBloodGroups: targetGroups,
+      hospitalName,
+      expiresAt: alert.expiresAt
+    });
+    io.emit('blood_alert:new', alert);
+  }
+
+  return { alert, created, matchedDonorsCount };
+}
+
 // Configurable Fast-Track Settings (In-Memory with Admin Override)
 let fastTrackSettings = {
   minDonationsForFastTrack: 1,
@@ -496,7 +663,8 @@ exports.recordVerifiedDonation = async (req, res, next) => {
       voluntaryDeclarationAffirmed: true
     });
 
-    // 3. Create Blood Unit into Active Inventory
+    // 3. Create Blood Unit into Active Inventory (respect screening status)
+    const unitStatus = screeningStatus === 'reactive_rejected' ? 'quarantine' : 'available';
     await BloodUnit.create({
       unitNumber,
       donationId: donation._id,
@@ -506,8 +674,15 @@ exports.recordVerifiedDonation = async (req, res, next) => {
       volumeMl,
       collectionDate,
       expiryDate,
-      status: 'available',
+      status: unitStatus,
       locationFridge: 'Main Blood Bank Fridge-A'
+    });
+
+    emitInventoryUpdated(req, {
+      reason: 'donation_recorded',
+      hospitalId: hospitalId || req.user.hospitalId,
+      bloodGroup: donor.bloodGroup,
+      component
     });
 
     // 4. Update Donor stats & award non-monetary badges
@@ -733,23 +908,33 @@ exports.createBloodRequest = async (req, res, next) => {
     const targetComponent = component || 'Packed Red Blood Cells (PRBC)';
 
     // Determine target hospital
-    let targetHospitalId = hospitalId || req.user.hospitalId;
-    if (!targetHospitalId) {
-      const defaultHosp = await Hospital.findOne();
-      targetHospitalId = defaultHosp?._id;
-    }
-    const hospitalDoc = await Hospital.findById(targetHospitalId);
+    const { hospitalId: targetHospitalId, hospitalDoc } = await resolveTargetHospital(req, hospitalId);
 
-    // 1. INVENTORY CHECK: Check current stock of this blood group & component
-    const availableUnits = await BloodUnit.countDocuments({
+    // 1. INVENTORY CHECK & AUTO-RESERVATION: Reserve up to unitsNum available units (FEFO)
+    const candidateUnits = await BloodUnit.find({
       hospitalId: targetHospitalId,
       bloodGroup,
       component: targetComponent,
       status: 'available'
-    });
+    }).sort({ expiryDate: 1 });
 
-    const isStockInsufficient = availableUnits < unitsNum;
-    const deficit = isStockInsufficient ? (unitsNum - availableUnits) : 0;
+    const availableUnits = candidateUnits.length;
+    const preReservedUnits = [];
+    for (const candidate of candidateUnits) {
+      if (preReservedUnits.length >= unitsNum) break;
+      const locked = await BloodUnit.findOneAndUpdate(
+        { _id: candidate._id, status: 'available' },
+        { $set: { status: 'reserved' } },
+        { new: true }
+      );
+      if (locked) preReservedUnits.push(locked);
+    }
+
+    const reservedCount = preReservedUnits.length;
+    const remainingAvailable = Math.max(0, availableUnits - reservedCount);
+    const isStockInsufficient = reservedCount < unitsNum;
+    const deficit = isStockInsufficient ? (unitsNum - reservedCount) : 0;
+    const isRemainingLow = remainingAvailable < DEFAULT_LOW_STOCK_THRESHOLD;
 
     // 2. Auto-check donor registry for Donor Family Fast-Track eligibility (if patientId provided):
     let isFastTrack = false;
@@ -810,88 +995,31 @@ exports.createBloodRequest = async (req, res, next) => {
     const feeWaived = isFastTrack && fastTrackSettings.waiveProcessingFee;
     const finalFee = feeWaived ? 0 : originalFee;
 
-    // 3. START VOLUNTARY DONATION IF STOCK IS LESS:
+    // 3. START VOLUNTARY DONATION / AUTO SHORTAGE ALERT IF STOCK IS LESS:
     let voluntaryAlert = null;
     let matchedDonorsCount = 0;
 
-    if (isStockInsufficient) {
-      const targetGroups = clinicalUrgency === 'critical_emergency'
-        ? (COMPATIBLE_DONORS_MAP[bloodGroup] || [bloodGroup])
-        : [bloodGroup];
-
-      // Find compatible willing voluntary donors
-      const matchedUsers = await User.find({
-        'patientHealth.bloodGroup': { $in: targetGroups },
-        'donorSettings.willingToDonate': { $ne: false },
-        'notificationPreferences.types.bloodAlerts': { $ne: false }
-      }).select('_id name preferredLanguage');
-
-      matchedDonorsCount = matchedUsers.length;
-
-      // Create active BloodAlert
-      voluntaryAlert = await BloodAlert.create({
+    if (isStockInsufficient || isRemainingLow) {
+      const alertResult = await triggerAutoShortageAlert({
+        req,
+        hospitalDoc,
         hospitalId: targetHospitalId,
-        raisedBy: req.user._id,
         bloodGroup,
         component: targetComponent,
-        unitsNeeded: deficit > 0 ? deficit : unitsNum,
+        availableUnits: remainingAvailable,
+        deficitUnits: deficit > 0 ? deficit : (DEFAULT_LOW_STOCK_THRESHOLD - remainingAvailable),
         urgency: clinicalUrgency === 'critical_emergency' ? 'Critical' : 'High',
-        matchingMode: clinicalUrgency === 'critical_emergency' ? 'include_compatible' : 'exact_match',
-        contactDesk: `${hospitalDoc?.name || 'HealthMS'} Blood Bank Emergency Desk`,
-        contactPhone: hospitalDoc?.emergencyPhone || hospitalDoc?.phone || req.user.phone || '+91-11-26925858',
-        radiusKm: 25,
-        expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
-        status: 'active',
-        matchedUsersCount,
-        autoTriggerSuggested: true
+        includeCompatible: clinicalUrgency === 'critical_emergency',
+        reason: isStockInsufficient
+          ? `Hospital blood request needed ${unitsNum} units (${reservedCount} reserved from bank, deficit ${deficit}).`
+          : `Remaining stock dropped to ${remainingAvailable} units after fulfilling hospital blood request.`
       });
-
-      // Dispatch in-app notifications to matched voluntary donors
-      const hospitalName = hospitalDoc?.name || 'HealthMS Hospital';
-      await Promise.all(
-        matchedUsers.map(u => {
-          const isHi = u.preferredLanguage === 'hi';
-          const notifTitle = isHi
-            ? `🚨 तत्काल रक्तदान की आवश्यकता: ${bloodGroup}`
-            : `🚨 URGENT Voluntary Blood Needed: ${bloodGroup} (Deficit: ${deficit} units)`;
-          const notifMsg = isHi
-            ? `${hospitalName} में रक्त की कमी है (${availableUnits} उपलब्ध, ${unitsNum} आवश्यक)। कृपया स्वेच्छा से रक्तदान कर मरीज की जान बचाएं।`
-            : `${hospitalName} has an urgent shortage of ${bloodGroup} (${availableUnits} units in stock, ${unitsNum} requested). Step forward for voluntary unpaid donation!`;
-
-          return Notification.create({
-            userId: u._id,
-            type: 'blood_shortage_alert',
-            title: notifTitle,
-            message: notifMsg,
-            channel: 'in_app',
-            meta: {
-              alertId: voluntaryAlert._id,
-              bloodGroup,
-              unitsNeeded: deficit,
-              hospitalName
-            }
-          });
-        })
-      );
-
-      // Real-time Socket.IO Broadcast
-      const io = req.app.get('io');
-      if (io) {
-        io.emit('blood:shortage_voluntary_alert', {
-          alertId: voluntaryAlert._id,
-          hospitalName,
-          bloodGroup,
-          component: targetComponent,
-          unitsNeeded: deficit,
-          urgency: voluntaryAlert.urgency,
-          availableUnits,
-          requestedUnits: unitsNum
-        });
-        io.emit('blood_alert:new', voluntaryAlert);
-      }
+      voluntaryAlert = alertResult.alert;
+      matchedDonorsCount = alertResult.matchedDonorsCount;
     }
 
-    // 4. Create the BloodRequest record
+    // 4. Create the BloodRequest record with auto-reserved units reflected
+    const reservedUnitIds = preReservedUnits.map((u) => u._id);
     const bloodRequest = await BloodRequest.create({
       requestId,
       hospitalId: targetHospitalId,
@@ -903,6 +1031,8 @@ exports.createBloodRequest = async (req, res, next) => {
       bloodGroup,
       component: targetComponent,
       unitsRequested: unitsNum,
+      unitsAllocated: reservedCount,
+      allocatedUnitIds: reservedUnitIds,
       clinicalUrgency: clinicalUrgency || 'urgent_surgery',
       clinicalDiagnosis: clinicalDiagnosis || 'Urgent transfusion requirement',
       fastTrackApplied: isFastTrack,
@@ -917,14 +1047,32 @@ exports.createBloodRequest = async (req, res, next) => {
       processingFeeWaived: feeWaived,
       processingFeeAmount: finalFee,
       replacementDonorDemanded: false,
-      status: 'pending',
-      voluntaryDonationStarted: isStockInsufficient,
+      status: reservedCount >= unitsNum ? 'cross_matching' : 'pending',
+      voluntaryDonationStarted: Boolean(voluntaryAlert),
       bloodAlertId: voluntaryAlert ? voluntaryAlert._id : undefined,
       inventoryAtRequest: availableUnits,
       deficitUnits: deficit,
       voluntaryDonationNotes: isStockInsufficient
-        ? `Stock deficit: ${availableUnits} in inventory vs ${unitsNum} requested. Automatic voluntary donation drive initiated with ${matchedDonorsCount} donors alerted.`
-        : `Sufficient stock available (${availableUnits} units). Ready for immediate cross-match and allocation.`
+        ? `Reserved ${reservedCount}/${unitsNum} available units from stock. Deficit ${deficit} units triggered automatic shortage alert (${matchedDonorsCount} donors notified).`
+        : isRemainingLow
+        ? `Reserved all ${reservedCount} requested units from stock. Remaining stock (${remainingAvailable} units) is below threshold; automatic shortage alert active.`
+        : `Reserved ${reservedCount} unit(s) immediately from stock. ${remainingAvailable} unit(s) remain available.`
+    });
+
+    if (reservedUnitIds.length > 0) {
+      await BloodUnit.updateMany(
+        { _id: { $in: reservedUnitIds } },
+        { $set: { reservedForRequestId: bloodRequest._id } }
+      );
+    }
+
+    emitInventoryUpdated(req, {
+      reason: 'hospital_blood_request',
+      hospitalId: targetHospitalId,
+      bloodGroup,
+      component: targetComponent,
+      reservedCount,
+      remainingAvailable
     });
 
     if (isFastTrack) {
@@ -962,16 +1110,21 @@ exports.createBloodRequest = async (req, res, next) => {
       bloodRequest,
       inventoryCheck: {
         availableUnits,
+        reservedUnitsCount: reservedCount,
+        remainingAvailable,
         requestedUnits: unitsNum,
         deficit,
-        isStockInsufficient
+        isStockInsufficient,
+        lowStockAlertTriggered: Boolean(voluntaryAlert)
       },
-      voluntaryDonationStarted: isStockInsufficient,
+      voluntaryDonationStarted: Boolean(voluntaryAlert),
       bloodAlert: voluntaryAlert,
       matchedDonorsCount,
       message: isStockInsufficient
-        ? `Stock deficit detected (${availableUnits} available, ${unitsNum} requested). Emergency voluntary donation appeal has been started and broadcast to ${matchedDonorsCount} donors!`
-        : `Blood request logged successfully. ${availableUnits} units available in blood bank for allocation.`
+        ? `Reserved ${reservedCount}/${unitsNum} available units (${remainingAvailable} left). Shortage request automatically broadcast to ${matchedDonorsCount} donors!`
+        : isRemainingLow
+        ? `Reserved ${reservedCount} unit(s) for request (${remainingAvailable} left in stock). Low-stock shortage alert automatically raised!`
+        : `Reserved ${reservedCount} unit(s) from hospital blood bank stock (${remainingAvailable} remaining).`
     });
   } catch (error) {
     next(error);
@@ -1005,31 +1158,104 @@ exports.getBloodRequests = async (req, res, next) => {
 // @desc    Strict clinical urgency allocation rule: urgency first, stock shelf-life next
 exports.allocateBloodUnits = async (req, res, next) => {
   try {
-    const { unitNumbers } = req.body;
-    const request = await BloodRequest.findById(req.params.id);
+    const { unitNumbers = [], autoPick = false } = req.body || {};
+    const request = await BloodRequest.findById(req.params.id).populate('hospitalId');
     if (!request) return res.status(404).json({ error: 'Blood request not found' });
 
-    const allocatedUnits = await BloodUnit.find({
-      unitNumber: { $in: unitNumbers },
+    const remainingNeeded = Math.max(1, request.unitsRequested - (request.unitsAllocated || 0));
+    let candidateUnits = [];
+
+    if (Array.isArray(unitNumbers) && unitNumbers.length > 0 && !autoPick) {
+      candidateUnits = await BloodUnit.find({
+        unitNumber: { $in: unitNumbers },
+        status: 'available'
+      }).sort({ expiryDate: 1 });
+    } else {
+      candidateUnits = await BloodUnit.find({
+        hospitalId: request.hospitalId?._id || request.hospitalId,
+        bloodGroup: request.bloodGroup,
+        component: request.component,
+        status: 'available'
+      })
+        .sort({ expiryDate: 1 })
+        .limit(remainingNeeded);
+
+      // Fallback to network-wide matching units if current hospital is out
+      if (candidateUnits.length === 0) {
+        candidateUnits = await BloodUnit.find({
+          bloodGroup: request.bloodGroup,
+          component: request.component,
+          status: 'available'
+        })
+          .sort({ expiryDate: 1 })
+          .limit(remainingNeeded);
+      }
+    }
+
+    const allocatedUnits = [];
+    for (const candidate of candidateUnits) {
+      const updated = await BloodUnit.findOneAndUpdate(
+        { _id: candidate._id, status: 'available' },
+        { $set: { status: 'reserved', reservedForRequestId: request._id } },
+        { new: true }
+      );
+      if (updated) allocatedUnits.push(updated);
+    }
+
+    if (allocatedUnits.length === 0) {
+      const alertResult = await triggerAutoShortageAlert({
+        req,
+        hospitalDoc: request.hospitalId,
+        hospitalId: request.hospitalId?._id || request.hospitalId,
+        bloodGroup: request.bloodGroup,
+        component: request.component,
+        availableUnits: 0,
+        deficitUnits: remainingNeeded,
+        urgency: request.clinicalUrgency === 'critical_emergency' ? 'Critical' : 'High',
+        includeCompatible: request.clinicalUrgency === 'critical_emergency',
+        reason: `No available ${request.bloodGroup} ${request.component} units for request ${request.requestId}.`
+      });
+      return res.status(400).json({
+        error: 'No matching blood units currently available in inventory. Automatic shortage alert has been triggered.',
+        shortageAlert: alertResult.alert
+      });
+    }
+
+    const existingIds = (request.allocatedUnitIds || []).map((id) => id.toString());
+    for (const u of allocatedUnits) {
+      if (!existingIds.includes(u._id.toString())) {
+        existingIds.push(u._id.toString());
+      }
+    }
+
+    request.allocatedUnitIds = existingIds;
+    request.unitsAllocated = existingIds.length;
+    request.status = request.unitsAllocated >= request.unitsRequested ? 'cross_matching' : 'pending';
+    request.deficitUnits = Math.max(0, request.unitsRequested - request.unitsAllocated);
+    await request.save();
+
+    const targetHospitalId = request.hospitalId?._id || request.hospitalId;
+    const remainingAvailable = await BloodUnit.countDocuments({
+      hospitalId: targetHospitalId,
+      bloodGroup: request.bloodGroup,
+      component: request.component,
       status: 'available'
     });
 
-    if (allocatedUnits.length === 0) {
-      return res.status(400).json({ error: 'None of the selected blood units are available in inventory.' });
+    let shortageAlert = null;
+    if (remainingAvailable < DEFAULT_LOW_STOCK_THRESHOLD) {
+      const alertResult = await triggerAutoShortageAlert({
+        req,
+        hospitalDoc: request.hospitalId,
+        hospitalId: targetHospitalId,
+        bloodGroup: request.bloodGroup,
+        component: request.component,
+        availableUnits: remainingAvailable,
+        deficitUnits: Math.max(request.deficitUnits, DEFAULT_LOW_STOCK_THRESHOLD - remainingAvailable),
+        reason: `Stock dropped to ${remainingAvailable} units after allocating to ${request.requestId}.`
+      });
+      shortageAlert = alertResult.alert;
     }
-
-    // Mark units as reserved / cross-matching
-    const unitIds = [];
-    for (const u of allocatedUnits) {
-      u.status = 'reserved';
-      await u.save();
-      unitIds.push(u._id);
-    }
-
-    request.unitsAllocated = allocatedUnits.length;
-    request.allocatedUnitIds = unitIds;
-    request.status = 'cross_matching';
-    await request.save();
 
     await logAudit({
       userId: req.user._id,
@@ -1041,16 +1267,330 @@ exports.allocateBloodUnits = async (req, res, next) => {
       patientId: request.patientId,
       details: {
         allocatedCount: allocatedUnits.length,
-        unitNumbers,
+        unitNumbers: allocatedUnits.map((u) => u.unitNumber),
+        remainingAvailable,
         clinicalUrgency: request.clinicalUrgency,
         fastTrackApplied: request.fastTrackApplied
       }
     });
 
+    emitInventoryUpdated(req, {
+      reason: 'request_allocated',
+      hospitalId: targetHospitalId,
+      bloodGroup: request.bloodGroup,
+      component: request.component,
+      remainingAvailable
+    });
+
     res.json({
       success: true,
-      message: `Units allocated successfully under ${request.clinicalUrgency.replace('_', ' ')} clinical priority. Status: Cross-Matching.`,
+      allocatedCount: allocatedUnits.length,
+      unitNumbers: allocatedUnits.map((u) => u.unitNumber),
+      remainingAvailable,
+      shortageAlert,
+      message: `${allocatedUnits.length} unit(s) allocated from inventory (${remainingAvailable} remaining). Status: ${request.status.replace('_', ' ')}.`,
       request
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @route   PUT /api/blood-requests/:id/issue
+// @desc    Mark reserved blood units on a request as physically issued/dispatched
+exports.issueBloodRequest = async (req, res, next) => {
+  try {
+    const request = await BloodRequest.findById(req.params.id);
+    if (!request) return res.status(404).json({ error: 'Blood request not found' });
+
+    if (request.allocatedUnitIds && request.allocatedUnitIds.length > 0) {
+      await BloodUnit.updateMany(
+        { _id: { $in: request.allocatedUnitIds }, status: 'reserved' },
+        { $set: { status: 'issued' } }
+      );
+    }
+
+    request.status = 'issued';
+    await request.save();
+
+    await logAudit({
+      userId: req.user._id,
+      userName: req.user.name,
+      userRole: req.user.role,
+      action: 'ISSUE_BLOOD_REQUEST',
+      resourceType: 'BloodRequest',
+      resourceId: request._id,
+      patientId: request.patientId,
+      details: {
+        requestId: request.requestId,
+        unitsAllocated: request.unitsAllocated
+      }
+    });
+
+    emitInventoryUpdated(req, {
+      reason: 'request_issued',
+      hospitalId: request.hospitalId,
+      bloodGroup: request.bloodGroup,
+      component: request.component
+    });
+
+    res.json({
+      success: true,
+      message: `Blood request ${request.requestId} marked as issued.`,
+      request
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @route   POST /api/blood-inventory/adjust
+// @desc    Direct blood stock management: add stock, walk-in blood issue, or discard/adjust out with auto shortage trigger
+exports.adjustBloodStock = async (req, res, next) => {
+  try {
+    const {
+      action,
+      hospitalId,
+      bloodGroup,
+      component = 'Packed Red Blood Cells (PRBC)',
+      units = 1,
+      lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
+      recipientName = '',
+      recipientPhone = '',
+      reason = '',
+      refrigeratorId = 'FRIDGE-A1',
+      shelfNumber = 'SHELF-02',
+      unitId = null
+    } = req.body;
+
+    if (!['add', 'walkin_issue', 'discard'].includes(action)) {
+      return res.status(400).json({ error: 'Invalid stock action. Expected add, walkin_issue, or discard.' });
+    }
+    if (!bloodGroup && !unitId) {
+      return res.status(400).json({ error: 'bloodGroup is required.' });
+    }
+
+    const unitsNum = Math.max(1, Math.min(100, parseInt(units, 10) || 1));
+    const threshold = Math.max(1, parseInt(lowStockThreshold, 10) || DEFAULT_LOW_STOCK_THRESHOLD);
+    const { hospitalId: targetHospitalId, hospitalDoc } = await resolveTargetHospital(req, hospitalId);
+
+    if (!targetHospitalId) {
+      return res.status(400).json({ error: 'No target hospital found for stock adjustment.' });
+    }
+
+    // Action 1: Add / Restock verified blood units directly
+    if (action === 'add') {
+      const now = new Date();
+      const shelfLifeDays = getComponentShelfLifeDays(component);
+      const expiryDate = new Date(Date.now() + shelfLifeDays * 24 * 60 * 60 * 1000);
+      const codePrefix = (hospitalDoc?.code || 'HOSP').split('-')[0].toUpperCase();
+      const bgSlug = bloodGroup.replace('+', 'P').replace('-', 'N');
+      const compSlug = component.slice(0, 3).toUpperCase();
+
+      const createdUnits = [];
+      for (let i = 0; i < unitsNum; i++) {
+        const unitNumber = `${codePrefix}-${bgSlug}-${compSlug}-${Date.now().toString().slice(-5)}-${i + 1}-${Math.floor(Math.random() * 90 + 10)}`;
+        const created = await BloodUnit.create({
+          unitNumber,
+          hospitalId: targetHospitalId,
+          bloodGroup,
+          component,
+          collectionDate: now,
+          expiryDate,
+          status: 'available',
+          storageLocation: {
+            refrigeratorId: refrigeratorId || 'FRIDGE-A1',
+            shelfNumber: shelfNumber || 'SHELF-02'
+          }
+        });
+        createdUnits.push(created);
+      }
+
+      const remainingAvailable = await BloodUnit.countDocuments({
+        hospitalId: targetHospitalId,
+        bloodGroup,
+        component,
+        status: 'available'
+      });
+
+      await logAudit({
+        userId: req.user._id,
+        userName: req.user.name,
+        userRole: req.user.role,
+        action: 'ADD_BLOOD_STOCK',
+        resourceType: 'BloodUnit',
+        details: {
+          hospitalId: targetHospitalId,
+          bloodGroup,
+          component,
+          unitsAdded: createdUnits.length,
+          unitNumbers: createdUnits.map((u) => u.unitNumber),
+          remainingAvailable,
+          reason
+        }
+      });
+
+      emitInventoryUpdated(req, {
+        reason: 'stock_added',
+        hospitalId: targetHospitalId,
+        bloodGroup,
+        component,
+        remainingAvailable
+      });
+
+      return res.status(201).json({
+        success: true,
+        action,
+        unitsAffected: createdUnits.length,
+        unitNumbers: createdUnits.map((u) => u.unitNumber),
+        remainingAvailable,
+        autoShortageTriggered: false,
+        message: `Added ${createdUnits.length} unit(s) of ${bloodGroup} ${component}. Live stock is now ${remainingAvailable} unit(s).`
+      });
+    }
+
+    // Action 2 & 3: Walk-In Blood Issue or Discard/Expired Removal
+    const newStatus = action === 'walkin_issue' ? 'issued' : 'discarded_expired';
+    let targetGroup = bloodGroup;
+    let targetComp = component;
+    let matchingAvailable = [];
+
+    if (unitId) {
+      const singleUnit = await BloodUnit.findOne({ _id: unitId, status: 'available' });
+      if (!singleUnit) {
+        return res.status(404).json({ error: 'Selected blood unit is no longer available.' });
+      }
+      targetGroup = singleUnit.bloodGroup;
+      targetComp = singleUnit.component;
+      matchingAvailable = [singleUnit];
+    } else {
+      matchingAvailable = await BloodUnit.find({
+        hospitalId: targetHospitalId,
+        bloodGroup: targetGroup,
+        component: targetComp,
+        status: 'available'
+      }).sort({ expiryDate: 1 });
+    }
+
+    if (matchingAvailable.length < unitsNum) {
+      const shortfall = unitsNum - matchingAvailable.length;
+      const alertResult = await triggerAutoShortageAlert({
+        req,
+        hospitalDoc,
+        hospitalId: targetHospitalId,
+        bloodGroup: targetGroup,
+        component: targetComp,
+        availableUnits: matchingAvailable.length,
+        deficitUnits: Math.max(shortfall, threshold - matchingAvailable.length),
+        minThreshold: threshold,
+        urgency: 'High',
+        reason: action === 'walkin_issue'
+          ? `Walk-in recipient needed ${unitsNum} unit(s), only ${matchingAvailable.length} available.`
+          : `Stock check detected deficit of ${shortfall} unit(s).`
+      });
+
+      emitInventoryUpdated(req, {
+        reason: 'shortage_triggered',
+        hospitalId: targetHospitalId,
+        bloodGroup: targetGroup,
+        component: targetComp,
+        remainingAvailable: matchingAvailable.length
+      });
+
+      return res.status(400).json({
+        error: `Only ${matchingAvailable.length} unit(s) of ${targetGroup} ${targetComp} available (requested ${unitsNum}). Automatic shortage request for ${alertResult.alert.unitsNeeded} unit(s) has been triggered!`,
+        availableUnits: matchingAvailable.length,
+        shortageAlert: alertResult.alert,
+        matchedDonorsCount: alertResult.matchedDonorsCount,
+        autoShortageTriggered: true
+      });
+    }
+
+    const unitsToUpdate = [];
+    for (const candidate of matchingAvailable) {
+      if (unitsToUpdate.length >= unitsNum) break;
+      const locked = await BloodUnit.findOneAndUpdate(
+        { _id: candidate._id, status: 'available' },
+        { $set: { status: newStatus } },
+        { new: true }
+      );
+      if (locked) unitsToUpdate.push(locked);
+    }
+
+    const remainingAvailable = await BloodUnit.countDocuments({
+      hospitalId: targetHospitalId,
+      bloodGroup: targetGroup,
+      component: targetComp,
+      status: 'available'
+    });
+
+    let autoShortageTriggered = false;
+    let shortageAlert = null;
+    let matchedDonorsCount = 0;
+
+    if (remainingAvailable < threshold) {
+      const alertResult = await triggerAutoShortageAlert({
+        req,
+        hospitalDoc,
+        hospitalId: targetHospitalId,
+        bloodGroup: targetGroup,
+        component: targetComp,
+        availableUnits: remainingAvailable,
+        deficitUnits: threshold - remainingAvailable,
+        minThreshold: threshold,
+        urgency: remainingAvailable === 0 ? 'Critical' : 'High',
+        includeCompatible: remainingAvailable === 0,
+        reason: action === 'walkin_issue'
+          ? `Walk-in issue of ${unitsToUpdate.length} unit(s) left ${remainingAvailable} unit(s) in stock.`
+          : `Stock removal of ${unitsToUpdate.length} unit(s) left ${remainingAvailable} unit(s) in stock.`
+      });
+      autoShortageTriggered = true;
+      shortageAlert = alertResult.alert;
+      matchedDonorsCount = alertResult.matchedDonorsCount;
+    }
+
+    await logAudit({
+      userId: req.user._id,
+      userName: req.user.name,
+      userRole: req.user.role,
+      action: action === 'walkin_issue' ? 'WALKIN_BLOOD_ISSUE' : 'DISCARD_BLOOD_STOCK',
+      resourceType: 'BloodUnit',
+      details: {
+        hospitalId: targetHospitalId,
+        bloodGroup: targetGroup,
+        component: targetComp,
+        unitsAffected: unitsToUpdate.length,
+        unitNumbers: unitsToUpdate.map((u) => u.unitNumber),
+        remainingAvailable,
+        recipientName,
+        recipientPhone,
+        reason,
+        autoShortageTriggered,
+        shortageAlertId: shortageAlert?._id
+      }
+    });
+
+    emitInventoryUpdated(req, {
+      reason: action,
+      hospitalId: targetHospitalId,
+      bloodGroup: targetGroup,
+      component: targetComp,
+      remainingAvailable
+    });
+
+    res.json({
+      success: true,
+      action,
+      unitsAffected: unitsToUpdate.length,
+      unitNumbers: unitsToUpdate.map((u) => u.unitNumber),
+      remainingAvailable,
+      lowStockThreshold: threshold,
+      autoShortageTriggered,
+      shortageAlert,
+      matchedDonorsCount,
+      message: autoShortageTriggered
+        ? `${action === 'walkin_issue' ? 'Walk-in issue' : 'Stock removal'} completed (${unitsToUpdate.length} unit(s)). Only ${remainingAvailable} unit(s) left — automatic shortage request raised & ${matchedDonorsCount} donors notified!`
+        : `${action === 'walkin_issue' ? 'Walk-in blood issued' : 'Stock updated'}: ${unitsToUpdate.length} unit(s) deducted. ${remainingAvailable} unit(s) remaining.`
     });
   } catch (error) {
     next(error);

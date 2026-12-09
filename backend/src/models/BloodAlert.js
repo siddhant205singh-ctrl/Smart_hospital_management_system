@@ -15,7 +15,8 @@ const bloodAlertSchema = new mongoose.Schema({
       'Packed Red Blood Cells (PRBC)',
       'Platelets',
       'Whole Blood',
-      'Fresh Frozen Plasma (FFP)'
+      'Fresh Frozen Plasma (FFP)',
+      'Cryoprecipitate'
     ],
     default: 'Packed Red Blood Cells (PRBC)'
   },

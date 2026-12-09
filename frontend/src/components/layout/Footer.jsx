@@ -63,9 +63,9 @@ export default function Footer() {
                 <PhoneCall className="w-4 h-4" />
                 <span>{t('footer.nationalEmergency')}</span>
               </div>
-              <p>{t('footer.apolloTrauma')}</p>
+              {/* <p>{t('footer.apolloTrauma')}</p>
               <p>{t('footer.fortisEmergency')}</p>
-              <p>{t('footer.maxCardiac')}</p>
+              <p>{t('footer.maxCardiac')}</p> */}
             </div>
           </div>
 

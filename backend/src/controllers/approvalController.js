@@ -15,8 +15,8 @@ const fs = require('fs');
 /**
  * Enforce strict reviewer routing:
  * - Unaffiliated doctors -> Super Admin ONLY
- * - Affiliated doctors & blood bank officers -> Affiliated Hospital Admin ONLY
- * - Hospital Admins -> Super Admin ONLY
+ * - Affiliated doctors -> Affiliated Hospital Admin ONLY
+ * - Hospital Admins & Blood Bank Officers -> Super Admin ONLY
  */
 const assertCanReviewRequest = (reviewer, request) => {
   const isSuperAdmin = reviewer.role === 'super_admin';
@@ -25,6 +25,13 @@ const assertCanReviewRequest = (reviewer, request) => {
   if (request.applicantRole === 'hospital_admin') {
     if (!isSuperAdmin) {
       return { allowed: false, error: 'Hospital Admin applications can only be reviewed by a Super Admin.' };
+    }
+    return { allowed: true };
+  }
+
+  if (request.applicantRole === 'blood_bank_officer') {
+    if (!isSuperAdmin) {
+      return { allowed: false, error: 'Blood Bank Officer applications can only be reviewed and approved by a Super Admin.' };
     }
     return { allowed: true };
   }
@@ -39,11 +46,11 @@ const assertCanReviewRequest = (reviewer, request) => {
     return { allowed: true };
   }
 
-  // Affiliated doctor or blood_bank_officer -> affiliated Hospital Admin only
+  // Affiliated doctor -> affiliated Hospital Admin only
   if (!isHospitalAdmin) {
     return {
       allowed: false,
-      error: 'Affiliated staff applications can only be reviewed and approved by their affiliated Hospital Admin.'
+      error: 'Affiliated doctor applications can only be reviewed and approved by their affiliated Hospital Admin.'
     };
   }
 
@@ -71,27 +78,29 @@ exports.getApprovalRequests = async (req, res, next) => {
     }
 
     if (reviewer.role === 'super_admin') {
-      // Super admin reviews hospital admins AND unaffiliated (independent) doctors only
+      // Super admin reviews hospital admins, blood bank officers, AND unaffiliated (independent) doctors
       if (role === 'doctor') {
         filter.applicantRole = 'doctor';
         filter.isHospitalAffiliated = false;
       } else if (role === 'hospital_admin') {
         filter.applicantRole = 'hospital_admin';
+      } else if (role === 'blood_bank_officer') {
+        filter.applicantRole = 'blood_bank_officer';
       } else {
         filter.$or = [
           { applicantRole: 'hospital_admin' },
+          { applicantRole: 'blood_bank_officer' },
           { applicantRole: 'doctor', isHospitalAffiliated: false }
         ];
       }
     } else if (reviewer.role === 'hospital_admin' || reviewer.role === 'admin') {
-      // Hospital admin reviews ONLY affiliated doctors and blood officers for their hospital
+      // Hospital admin reviews ONLY affiliated doctors for their hospital
+      if (role && role !== 'doctor') {
+        return res.json({ success: true, count: 0, requests: [] });
+      }
       filter.hospitalId = reviewer.hospitalId;
       filter.isHospitalAffiliated = { $ne: false };
-      if (role && ['doctor', 'blood_bank_officer'].includes(role)) {
-        filter.applicantRole = role;
-      } else {
-        filter.applicantRole = { $in: ['doctor', 'blood_bank_officer'] };
-      }
+      filter.applicantRole = 'doctor';
     } else {
       return res.status(403).json({ error: 'You do not have permission to view verification approvals.' });
     }

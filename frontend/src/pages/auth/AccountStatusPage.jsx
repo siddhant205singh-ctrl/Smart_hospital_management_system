@@ -235,6 +235,12 @@ export default function AccountStatusPage() {
                   <span>Practice Category: Not Affiliated with a Hospital (Reviewed ONLY by Platform Super Admin)</span>
                 </div>
               )}
+              {statusData.role === 'blood_bank_officer' && (
+                <div className="flex items-center space-x-1.5 text-purple-600 dark:text-purple-400 pt-1 font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Approval Authority: Reviewed ONLY by Platform Super Admin</span>
+                </div>
+              )}
             </div>
 
             {/* Active Account Quick Action */}

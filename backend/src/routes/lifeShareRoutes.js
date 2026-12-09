@@ -8,9 +8,11 @@ const {
   recordVerifiedDonation,
   getPublicBloodAvailability,
   getHospitalInventory,
+  adjustBloodStock,
   createBloodRequest,
   getBloodRequests,
   allocateBloodUnits,
+  issueBloodRequest,
   linkFamilyMember,
   verifyFamilyLink,
   getFastTrackSettings,
@@ -27,16 +29,18 @@ router.get('/donors/me', protect, getMyDonorProfile);
 router.get('/donors/certificate', protect, getDonorCertificate);
 
 // Verified Donations (Blood Bank Officer & Admin)
-router.post('/donations', protect, authorize('blood_bank_officer', 'admin'), recordVerifiedDonation);
+router.post('/donations', protect, authorize('blood_bank_officer', 'admin', 'hospital_admin'), recordVerifiedDonation);
 
-// Inventory
+// Inventory & Stock Management
 router.get('/blood-inventory/public', getPublicBloodAvailability);
-router.get('/blood-inventory/hospital/:hospitalId', protect, authorize('blood_bank_officer', 'admin', 'doctor', 'hospital'), getHospitalInventory);
+router.get('/blood-inventory/hospital/:hospitalId', protect, authorize('blood_bank_officer', 'admin', 'hospital_admin', 'doctor', 'hospital'), getHospitalInventory);
+router.post('/blood-inventory/adjust', protect, authorize('blood_bank_officer', 'admin', 'hospital', 'hospital_admin'), adjustBloodStock);
 
 // Blood Requests & Allocation (Clinical Urgency Governed)
-router.post('/blood-requests', protect, authorize('doctor', 'blood_bank_officer', 'admin', 'hospital'), createBloodRequest);
-router.get('/blood-requests', protect, authorize('doctor', 'blood_bank_officer', 'admin', 'hospital'), getBloodRequests);
-router.post('/blood-requests/:id/allocate', protect, authorize('blood_bank_officer', 'admin', 'hospital'), allocateBloodUnits);
+router.post('/blood-requests', protect, authorize('doctor', 'blood_bank_officer', 'admin', 'hospital_admin', 'hospital'), createBloodRequest);
+router.get('/blood-requests', protect, authorize('doctor', 'blood_bank_officer', 'admin', 'hospital_admin', 'hospital'), getBloodRequests);
+router.post('/blood-requests/:id/allocate', protect, authorize('blood_bank_officer', 'admin', 'hospital_admin', 'hospital'), allocateBloodUnits);
+router.put('/blood-requests/:id/issue', protect, authorize('blood_bank_officer', 'admin', 'hospital_admin', 'hospital'), issueBloodRequest);
 
 // Family Links
 router.post('/family-links', protect, linkFamilyMember);

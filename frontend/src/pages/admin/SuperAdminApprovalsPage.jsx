@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import StaffCredentialingDesk from '../../components/admin/StaffCredentialingDesk';
-import { ShieldCheck, Building2, Stethoscope } from 'lucide-react';
+import { ShieldCheck, Building2, Stethoscope, Droplet } from 'lucide-react';
 
 export default function SuperAdminApprovalsPage() {
-  const [section, setSection] = useState('all'); // 'all' | 'doctor' | 'hospital_admin'
+  const [section, setSection] = useState('all'); // 'all' | 'doctor' | 'hospital_admin' | 'blood_bank_officer'
 
   return (
     <div className="min-h-[85vh] py-8 px-4 sm:px-6 lg:px-8 max-w-6xl mx-auto space-y-6">
@@ -16,14 +16,14 @@ export default function SuperAdminApprovalsPage() {
           </div>
           <h1 className="text-2xl font-black tracking-tight">Super Admin Credential Verification Desk</h1>
           <p className="text-xs text-purple-200">
-            Review Hospital Administrator facility licenses and Independent Doctors who are not affiliated with a hospital.
+            Review Hospital Administrator facility licenses, Blood Bank Officers, and Independent Doctors who are not affiliated with a hospital.
           </p>
         </div>
 
         <div className="flex items-center space-x-3 text-xs">
           <div className="px-4 py-2.5 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 text-center">
             <span className="block text-[10px] text-purple-200 uppercase font-semibold">Verification Scope</span>
-            <span className="font-bold text-white">Hospitals &amp; Unaffiliated Doctors</span>
+            <span className="font-bold text-white">Hospitals, Blood Officers &amp; Unaffiliated Doctors</span>
           </div>
         </div>
       </div>
@@ -67,6 +67,19 @@ export default function SuperAdminApprovalsPage() {
         >
           <Building2 className="w-4 h-4" />
           <span>Hospital Administrators</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('blood_bank_officer')}
+          className={`px-4 py-2 rounded-2xl border transition flex items-center space-x-1.5 ${
+            section === 'blood_bank_officer'
+              ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-rose-400'
+          }`}
+        >
+          <Droplet className="w-4 h-4" />
+          <span>Blood Bank Officers</span>
         </button>
       </div>
 

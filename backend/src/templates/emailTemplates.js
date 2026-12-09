@@ -105,7 +105,7 @@ module.exports = {
   // 3. Application Submitted for Professional Roles (Pending Approval)
   applicationSubmitted: ({ name, role, hospitalName, isHospitalAffiliated = true }) => {
     const roleTitle = role === 'doctor' ? 'Doctor / Specialist' : (role === 'hospital_admin' ? 'Hospital Administrator' : 'Blood Bank Officer');
-    const reviewer = (role === 'hospital_admin' || (role === 'doctor' && isHospitalAffiliated === false))
+    const reviewer = (role === 'hospital_admin' || role === 'blood_bank_officer' || (role === 'doctor' && isHospitalAffiliated === false))
       ? 'Platform Super Administration'
       : `the Credentialing Desk at ${hospitalName || 'your affiliated hospital'}`;
     const content = `

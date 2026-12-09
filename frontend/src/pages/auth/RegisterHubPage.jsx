@@ -60,13 +60,13 @@ export default function RegisterHubPage() {
       id: 'blood-bank-officer',
       title: 'Blood Bank Officer',
       subtitle: 'LifeShare Inventory & Verification',
-      badge: 'Hospital Admin Approval',
-      badgeColor: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border-rose-200',
+      badge: 'Super Admin Approval',
+      badgeColor: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border-purple-200',
       description: 'Manage voluntary blood bank stock, dispatch emergency donor alerts, verify donor family links, and approve fast-track requests.',
       icon: Droplet,
       iconBg: 'bg-rose-600 text-white',
       accentBorder: 'hover:border-rose-500',
-      flow: 'Email OTP -> License Upload -> Hospital Admin Review',
+      flow: 'Email OTP -> License Upload -> Super Admin Review',
       path: '/register/blood-bank-officer'
     }
   ];

@@ -643,7 +643,7 @@ exports.registerHospitalAdmin = async (req, res, next) => {
 
 /**
  * @route   POST /api/auth/register/blood-bank-officer
- * @desc    Blood Bank Officer registration -> Hospital Admin verification
+ * @desc    Blood Bank Officer registration -> Super Admin verification
  */
 exports.registerBloodBankOfficer = async (req, res, next) => {
   try {
@@ -732,10 +732,11 @@ exports.registerBloodBankOfficer = async (req, res, next) => {
       }
     }
 
-    // Create ApprovalRequest
+    // Create ApprovalRequest (reviewed by Super Admin)
     const approvalRequest = await ApprovalRequest.create({
       applicantId: user._id,
       applicantRole: 'blood_bank_officer',
+      targetReviewerRole: 'super_admin',
       hospitalId,
       professionalDetails: {
         bloodBankLicenseNumber: bloodBankLicenseNumber.trim(),
@@ -749,7 +750,12 @@ exports.registerBloodBankOfficer = async (req, res, next) => {
     user.currentApprovalRequestId = approvalRequest._id;
     await user.save();
 
-    const payload = await finalizeProfessionalRegistration({ user, role: 'blood_bank_officer', req });
+    const payload = await finalizeProfessionalRegistration({
+      user,
+      role: 'blood_bank_officer',
+      req,
+      extraResponse: { targetReviewerRole: 'super_admin' }
+    });
     res.status(201).json(payload);
   } catch (error) {
     next(error);

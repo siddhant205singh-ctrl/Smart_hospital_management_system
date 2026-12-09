@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 import { useSocket } from '../../contexts/SocketContext';
 import RaiseBloodAlertModal from './RaiseBloodAlertModal';
 import RaiseBloodRequestModal from '../../components/lifeshare/RaiseBloodRequestModal';
@@ -8,6 +9,7 @@ import {
   Droplet,
   Shield,
   Plus,
+  Minus,
   CheckCircle,
   AlertTriangle,
   Clock,
@@ -21,20 +23,50 @@ import {
   CheckCircle2,
   Zap,
   Send,
-  Bell
+  Bell,
+  UserCheck,
+  Trash2,
+  RefreshCw
 } from 'lucide-react';
 
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const BLOOD_COMPONENTS = [
+  'Packed Red Blood Cells (PRBC)',
+  'Whole Blood',
+  'Fresh Frozen Plasma (FFP)',
+  'Platelets',
+  'Cryoprecipitate'
+];
+
 export default function BloodBankDashboard() {
+  const { user } = useAuth();
   const { socket } = useSocket();
   const [activeSection, setActiveSection] = useState('requests');
   const [bloodRequests, setBloodRequests] = useState([]);
   const [inventory, setInventory] = useState([]);
+  const [hospitals, setHospitals] = useState([]);
+  const [selectedHospitalId, setSelectedHospitalId] = useState('all');
+  const [hospitalUnits, setHospitalUnits] = useState([]);
+  const [lowStockThreshold, setLowStockThreshold] = useState(3);
   const [alerts, setAlerts] = useState([]);
   const [donorNotifications, setDonorNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showDonationModal, setShowDonationModal] = useState(false);
   const [showAlertModal, setShowAlertModal] = useState(false);
   const [showBloodRequestModal, setShowBloodRequestModal] = useState(false);
+  const [stockSubmitting, setStockSubmitting] = useState(false);
+  const [stockFeedback, setStockFeedback] = useState(null);
+  const [stockForm, setStockForm] = useState({
+    action: 'walkin_issue',
+    hospitalId: '',
+    bloodGroup: 'O+',
+    component: 'Packed Red Blood Cells (PRBC)',
+    units: 1,
+    recipientName: '',
+    recipientPhone: '',
+    reason: '',
+    refrigeratorId: 'FRIDGE-A1'
+  });
 
   // New Verified Donation Form
   const [donationForm, setDonationForm] = useState({
@@ -48,19 +80,39 @@ export default function BloodBankDashboard() {
     officerNotes: 'Physical screening completed. Voluntary and unpaid declaration verified.'
   });
 
-  const fetchData = async () => {
+  const fetchData = async (hospitalFilter = selectedHospitalId) => {
     try {
-      const [reqsRes, invRes, alertsRes, notifRes] = await Promise.all([
+      const invParams = hospitalFilter && hospitalFilter !== 'all' ? { hospitalId: hospitalFilter } : {};
+      const [reqsRes, invRes, alertsRes, notifRes, hospRes] = await Promise.all([
         api.get('/blood-requests'),
-        api.get('/blood-inventory/public'),
+        api.get('/blood-inventory/public', { params: invParams }),
         api.get('/blood-alerts/active'),
-        api.get('/notifications').catch(() => ({ data: { notifications: [] } }))
+        api.get('/notifications').catch(() => ({ data: { notifications: [] } })),
+        api.get('/hospitals').catch(() => ({ data: { hospitals: [] } }))
       ]);
       setBloodRequests(reqsRes.data.requests || []);
       const relevant = (notifRes.data?.notifications || []).filter((n) =>
         ['voluntary_donation_offer', 'blood_alert_response', 'blood_urgent_need'].includes(n.type)
       );
       setDonorNotifications(relevant);
+
+      const hospitalList = hospRes.data?.hospitals || [];
+      setHospitals(hospitalList);
+      if (!stockForm.hospitalId && hospitalList.length > 0) {
+        const defaultHospId = user?.hospitalId || hospitalList[0]._id;
+        setStockForm((prev) => ({ ...prev, hospitalId: prev.hospitalId || defaultHospId }));
+      }
+
+      const activeHospForUnits =
+        hospitalFilter && hospitalFilter !== 'all'
+          ? hospitalFilter
+          : (stockForm.hospitalId || user?.hospitalId || hospitalList[0]?._id);
+
+      if (activeHospForUnits) {
+        api.get(`/blood-inventory/hospital/${activeHospForUnits}`)
+          .then((uRes) => setHospitalUnits(uRes.data?.units || []))
+          .catch(() => setHospitalUnits([]));
+      }
       
       let invList = invRes.data.inventory;
       if (!invList && invRes.data.bloodGroups) {
@@ -86,18 +138,24 @@ export default function BloodBankDashboard() {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [selectedHospitalId]);
 
   useEffect(() => {
     if (!socket) return;
     const onOffer = () => fetchData();
     socket.on('blood_bank:voluntary_donor_offer', onOffer);
     socket.on('blood_alert:response_update', onOffer);
+    socket.on('blood:inventory_updated', onOffer);
+    socket.on('blood:shortage_voluntary_alert', onOffer);
+    socket.on('blood_alert:new', onOffer);
     return () => {
       socket.off('blood_bank:voluntary_donor_offer', onOffer);
       socket.off('blood_alert:response_update', onOffer);
+      socket.off('blood:inventory_updated', onOffer);
+      socket.off('blood:shortage_voluntary_alert', onOffer);
+      socket.off('blood_alert:new', onOffer);
     };
-  }, [socket]);
+  }, [socket, selectedHospitalId]);
 
   const handleMarkDonorNotifRead = async (id) => {
     try {
@@ -127,17 +185,89 @@ export default function BloodBankDashboard() {
     }
   };
 
-  const handleAllocate = async (requestId, bloodGroup, component) => {
-    const unitPrompt = prompt(`Enter available blood unit number to allocate for ${bloodGroup} ${component}:`, `APOLLO-${bloodGroup.replace('+', 'P')}-PAC-1`);
-    if (!unitPrompt) return;
+  const handleAllocate = async (requestId) => {
     try {
-      await api.post(`/blood-requests/${requestId}/allocate`, {
-        unitNumbers: [unitPrompt]
+      const res = await api.post(`/blood-requests/${requestId}/allocate`, {
+        autoPick: true
       });
-      alert(`Units allocated successfully! Status updated to cross-matching.`);
+      alert(res.data?.message || 'Units allocated successfully! Status updated to cross-matching.');
       fetchData();
     } catch (err) {
       alert(err.response?.data?.error || 'Failed to allocate unit');
+      fetchData();
+    }
+  };
+
+  const handleIssueRequest = async (requestId) => {
+    try {
+      const res = await api.put(`/blood-requests/${requestId}/issue`);
+      alert(res.data?.message || 'Blood units issued successfully.');
+      fetchData();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to mark request as issued');
+    }
+  };
+
+  const handleStockAdjust = async (e) => {
+    e.preventDefault();
+    setStockSubmitting(true);
+    setStockFeedback(null);
+    try {
+      const res = await api.post('/blood-inventory/adjust', {
+        ...stockForm,
+        hospitalId: stockForm.hospitalId || (selectedHospitalId !== 'all' ? selectedHospitalId : hospitals[0]?._id),
+        units: Number(stockForm.units),
+        lowStockThreshold: Number(lowStockThreshold)
+      });
+      setStockFeedback({
+        type: res.data.autoShortageTriggered ? 'warning' : 'success',
+        message: res.data.message,
+        unitNumbers: res.data.unitNumbers || [],
+        shortageAlert: res.data.shortageAlert || null
+      });
+      fetchData();
+    } catch (err) {
+      const errData = err.response?.data || {};
+      setStockFeedback({
+        type: 'error',
+        message: errData.error || 'Failed to update blood stock',
+        shortageAlert: errData.shortageAlert || null
+      });
+      if (errData.autoShortageTriggered) {
+        fetchData();
+      }
+    } finally {
+      setStockSubmitting(false);
+    }
+  };
+
+  const handleSingleUnitAction = async (unit, action) => {
+    setStockFeedback(null);
+    try {
+      const res = await api.post('/blood-inventory/adjust', {
+        action,
+        unitId: unit._id,
+        hospitalId: unit.hospitalId,
+        bloodGroup: unit.bloodGroup,
+        component: unit.component,
+        units: 1,
+        lowStockThreshold: Number(lowStockThreshold),
+        reason: action === 'walkin_issue' ? 'Walk-in unit issue from Blood Stock Management' : 'Expired/damaged discard'
+      });
+      setStockFeedback({
+        type: res.data.autoShortageTriggered ? 'warning' : 'success',
+        message: res.data.message,
+        unitNumbers: res.data.unitNumbers || [],
+        shortageAlert: res.data.shortageAlert || null
+      });
+      fetchData();
+    } catch (err) {
+      setStockFeedback({
+        type: 'error',
+        message: err.response?.data?.error || 'Unit action failed',
+        shortageAlert: err.response?.data?.shortageAlert || null
+      });
+      fetchData();
     }
   };
 
@@ -487,6 +617,9 @@ export default function BloodBankDashboard() {
                   </td>
                   <td className="py-3 font-bold text-teal-600 dark:text-teal-400">
                     {req.bloodGroup} • {req.unitsRequested} Unit(s)
+                    <span className="block text-[10px] text-slate-500 font-semibold">
+                      {req.unitsAllocated || 0}/{req.unitsRequested} reserved in stock
+                    </span>
                     <span className="block text-[10px] text-slate-400 font-normal">{req.component}</span>
                   </td>
                   <td className="py-3">
@@ -537,15 +670,24 @@ export default function BloodBankDashboard() {
                   <td className="py-3 text-right">
                     {req.status === 'pending' ? (
                       <button
-                        onClick={() => handleAllocate(req._id, req.bloodGroup, req.component)}
-                        className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg shadow-sm"
+                        type="button"
+                        onClick={() => handleAllocate(req._id)}
+                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg shadow-sm"
                       >
-                        Allocate Blood
+                        Auto-Allocate Stock
+                      </button>
+                    ) : req.status === 'cross_matching' ? (
+                      <button
+                        type="button"
+                        onClick={() => handleIssueRequest(req._id)}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg shadow-sm"
+                      >
+                        Mark Issued
                       </button>
                     ) : (
                       <span className="text-emerald-600 font-bold text-xs flex items-center justify-end space-x-1">
                         <CheckCircle className="w-3.5 h-3.5" />
-                        <span>Allocated</span>
+                        <span className="capitalize">{req.status?.replace('_', ' ')}</span>
                       </span>
                     )}
                   </td>
@@ -557,35 +699,385 @@ export default function BloodBankDashboard() {
       </div>
       )}
 
-      {/* Network Blood Stock Aggregation */}
+      {/* Blood Stock Management */}
       {activeSection === 'inventory' && (
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-            Live Network Blood Inventory (Units Available)
-          </h2>
-          <p className="text-xs text-slate-500">
-            Real-time counts across Apollo, Fortis, and Max blood bank refrigerators.
-          </p>
+      <div className="space-y-6">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+                <Droplet className="w-5 h-5 text-rose-600 fill-rose-600" />
+                <span>Blood Stock Management & Live Inventory</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Automatically reserves stock on hospital blood requests, records walk-in issues, updates stock manually, and auto-raises shortage requests when units drop below threshold.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex items-center space-x-1.5 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                <Building2 className="w-3.5 h-3.5 text-teal-600" />
+                <select
+                  value={selectedHospitalId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedHospitalId(val);
+                    if (val !== 'all') {
+                      setStockForm((prev) => ({ ...prev, hospitalId: val }));
+                    }
+                  }}
+                  aria-label="Filter blood stock by hospital"
+                  className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none"
+                >
+                  <option value="all">All Network Hospitals</option>
+                  {hospitals.map((h) => (
+                    <option key={h._id} value={h._id}>
+                      {h.name} ({h.city})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center space-x-1.5 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800 font-bold text-amber-800 dark:text-amber-200">
+                <span>Auto-Shortage &lt;</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="20"
+                  value={lowStockThreshold}
+                  onChange={(e) => setLowStockThreshold(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-11 text-center bg-white dark:bg-slate-900 rounded-lg border border-amber-300 dark:border-amber-700 py-0.5 font-black"
+                />
+                <span>units</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => fetchData()}
+                className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                title="Refresh stock"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Blood Group Summary Grid */}
+          <div className="grid grid-cols-4 sm:grid-cols-4 lg:grid-cols-8 gap-2 sm:gap-3">
+            {BLOOD_GROUPS.map((bg) => {
+              const count = inventory
+                .filter((i) => i.bloodGroup === bg)
+                .reduce((acc, curr) => acc + curr.unitsAvailable, 0);
+              const isSelected = stockForm.bloodGroup === bg;
+              const isLow = count < Number(lowStockThreshold);
+
+              return (
+                <button
+                  key={bg}
+                  type="button"
+                  onClick={() => setStockForm((prev) => ({ ...prev, bloodGroup: bg }))}
+                  className={`p-3.5 rounded-2xl border text-center transition ${
+                    isSelected
+                      ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/40 ring-2 ring-rose-500/20'
+                      : isLow
+                      ? 'border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20 hover:border-rose-400'
+                      : 'border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 hover:border-slate-300'
+                  }`}
+                >
+                  <span className="text-lg font-black text-rose-600 dark:text-rose-400 block">{bg}</span>
+                  <span className="text-2xl font-black text-slate-900 dark:text-white my-0.5 block">{count}</span>
+                  <span className={`text-[10px] uppercase font-bold block ${isLow ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}`}>
+                    {isLow ? 'Low Stock' : 'Units Ready'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="grid grid-cols-4 sm:grid-cols-4 lg:grid-cols-8 gap-2 sm:gap-3">
-          {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => {
-            const count = inventory
-              .filter(i => i.bloodGroup === bg)
-              .reduce((acc, curr) => acc + curr.unitsAvailable, 0);
+        {/* Interactive Stock Update & Walk-In Issue Form */}
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Update Blood Stock / Walk-In Counter Dispatch
+              </h3>
+              <p className="text-xs text-slate-500">
+                Record blood taken by a walk-in patient, add restocked units, or remove expired bags. Automatic shortage alerts fire if stock drops below {lowStockThreshold} units.
+              </p>
+            </div>
 
-            return (
-              <div
-                key={bg}
-                className="p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 text-center"
+            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setStockForm((prev) => ({ ...prev, action: 'walkin_issue' }))}
+                className={`px-3 py-1.5 rounded-xl transition flex items-center space-x-1.5 ${
+                  stockForm.action === 'walkin_issue'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
               >
-                <span className="text-lg font-black text-rose-600 dark:text-rose-400 block">{bg}</span>
-                <span className="text-2xl font-black text-slate-900 dark:text-white my-0.5 block">{count}</span>
-                <span className="text-[10px] text-slate-400 uppercase font-semibold">Units Ready</span>
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Walk-In Issue</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockForm((prev) => ({ ...prev, action: 'add' }))}
+                className={`px-3 py-1.5 rounded-xl transition flex items-center space-x-1.5 ${
+                  stockForm.action === 'add'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Stock</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockForm((prev) => ({ ...prev, action: 'discard' }))}
+                className={`px-3 py-1.5 rounded-xl transition flex items-center space-x-1.5 ${
+                  stockForm.action === 'discard'
+                    ? 'bg-amber-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Minus className="w-3.5 h-3.5" />
+                <span>Discard / Out</span>
+              </button>
+            </div>
+          </div>
+
+          {stockFeedback && (
+            <div
+              className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${
+                stockFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  : stockFeedback.type === 'warning'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+              }`}
+            >
+              <p className="font-bold">{stockFeedback.message}</p>
+              {stockFeedback.unitNumbers?.length > 0 && (
+                <p className="font-mono text-[11px]">
+                  Units: {stockFeedback.unitNumbers.join(', ')}
+                </p>
+              )}
+              {stockFeedback.shortageAlert && (
+                <p className="font-semibold flex items-center space-x-1.5 text-rose-700 dark:text-rose-300">
+                  <Radio className="w-3.5 h-3.5 animate-pulse" />
+                  <span>
+                    Auto Shortage Broadcast Active: {stockFeedback.shortageAlert.bloodGroup} ({stockFeedback.shortageAlert.unitsNeeded} units needed)
+                  </span>
+                </p>
+              )}
+            </div>
+          )}
+
+          <form onSubmit={handleStockAdjust} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Hospital Blood Bank</label>
+              <select
+                required
+                value={stockForm.hospitalId}
+                onChange={(e) => setStockForm({ ...stockForm, hospitalId: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+              >
+                {hospitals.map((h) => (
+                  <option key={h._id} value={h._id}>
+                    {h.name} ({h.city})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Blood Group</label>
+              <select
+                value={stockForm.bloodGroup}
+                onChange={(e) => setStockForm({ ...stockForm, bloodGroup: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold text-rose-600"
+              >
+                {BLOOD_GROUPS.map((bg) => (
+                  <option key={bg} value={bg}>{bg}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Component</label>
+              <select
+                value={stockForm.component}
+                onChange={(e) => setStockForm({ ...stockForm, component: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                {BLOOD_COMPONENTS.map((comp) => (
+                  <option key={comp} value={comp}>{comp}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Units</label>
+              <input
+                type="number"
+                min="1"
+                max="100"
+                required
+                value={stockForm.units}
+                onChange={(e) => setStockForm({ ...stockForm, units: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
+              />
+            </div>
+
+            {stockForm.action === 'walkin_issue' && (
+              <>
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Walk-In Recipient Name</label>
+                  <input
+                    type="text"
+                    value={stockForm.recipientName}
+                    onChange={(e) => setStockForm({ ...stockForm, recipientName: e.target.value })}
+                    placeholder="e.g. Suresh Verma (optional)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Recipient Phone</label>
+                  <input
+                    type="text"
+                    value={stockForm.recipientPhone}
+                    onChange={(e) => setStockForm({ ...stockForm, recipientPhone: e.target.value })}
+                    placeholder="+91-98..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+              </>
+            )}
+
+            {stockForm.action === 'add' && (
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Fridge / Storage</label>
+                <input
+                  type="text"
+                  value={stockForm.refrigeratorId}
+                  onChange={(e) => setStockForm({ ...stockForm, refrigeratorId: e.target.value })}
+                  placeholder="FRIDGE-A1"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
               </div>
-            );
-          })}
+            )}
+
+            <div className={stockForm.action === 'discard' ? 'sm:col-span-3' : 'sm:col-span-1'}>
+              <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Notes / Reason</label>
+              <input
+                type="text"
+                value={stockForm.reason}
+                onChange={(e) => setStockForm({ ...stockForm, reason: e.target.value })}
+                placeholder={stockForm.action === 'add' ? 'Transfer / Inventory count' : 'Counter slip / Audit note'}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={stockSubmitting}
+                className={`w-full py-2.5 px-4 rounded-xl font-bold text-white shadow-md transition disabled:opacity-60 ${
+                  stockForm.action === 'add'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : stockForm.action === 'discard'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {stockSubmitting
+                  ? 'Updating Stock...'
+                  : stockForm.action === 'add'
+                  ? `Add ${stockForm.units || 1} Unit(s) to Stock`
+                  : stockForm.action === 'discard'
+                  ? `Remove ${stockForm.units || 1} Unit(s)`
+                  : `Issue ${stockForm.units || 1} Walk-In Unit(s)`}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Unit-Level Stock Table for Selected Hospital */}
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Tracked Blood Bags ({hospitalUnits.filter((u) => u.status === 'available').length} Available / {hospitalUnits.length} Total)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Sorted earliest-expiry first (FEFO). Quick-dispatch individual bags for walk-in counter or discard expired stock.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-80 overflow-y-auto">
+            <table className="w-full text-left text-xs min-w-[680px]">
+              <thead className="sticky top-0 bg-white dark:bg-slate-900">
+                <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-400">
+                  <th className="pb-2.5">Unit #</th>
+                  <th className="pb-2.5">Blood Group</th>
+                  <th className="pb-2.5">Component</th>
+                  <th className="pb-2.5">Expiry Date</th>
+                  <th className="pb-2.5">Status</th>
+                  <th className="pb-2.5 text-right">Quick Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {hospitalUnits.slice(0, 40).map((unit) => (
+                  <tr key={unit._id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 font-mono font-bold text-slate-800 dark:text-slate-200">{unit.unitNumber}</td>
+                    <td className="py-2.5 font-black text-rose-600 dark:text-rose-400">{unit.bloodGroup}</td>
+                    <td className="py-2.5 text-slate-600 dark:text-slate-300">{unit.component}</td>
+                    <td className="py-2.5 text-slate-500">{unit.expiryDate ? new Date(unit.expiryDate).toLocaleDateString() : '-'}</td>
+                    <td className="py-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          unit.status === 'available'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : unit.status === 'reserved'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                            : unit.status === 'issued'
+                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {unit.status?.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="py-2.5 text-right space-x-1.5">
+                      {unit.status === 'available' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleSingleUnitAction(unit, 'walkin_issue')}
+                            className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg font-bold text-[11px]"
+                          >
+                            Walk-In Issue
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSingleUnitAction(unit, 'discard')}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg font-semibold text-[11px] inline-flex items-center"
+                            title="Discard unit"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
       )}
